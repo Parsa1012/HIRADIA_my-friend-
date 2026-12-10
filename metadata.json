@@ -1,0 +1,6 @@
+{
+  "name": "HIRADIA",
+  "description": "HIRADIA (Science Deck AI) — Academic document analysis, scientific Persian & English rewriting, botanical illustration, and editable PPTX & PDF study material generator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
