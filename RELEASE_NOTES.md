@@ -1,21 +1,19 @@
-# HIRADIA v1.0.0 — First Official Android Release
+# HIRADIA v1.0.1 — Release Notes
 
 **Application Name:** HIRADIA (هیرادیا)  
 **Package ID:** `com.hiradia.academic`  
-**Version:** `1.0.0` (`versionCode = 1`)  
-**Target Compatibility:** Android 7.0+ (`minSdk = 24`, including Android 8.0+ and Android 16 / API 36)
+**Version:** `1.0.1` (`versionCode = 2`)  
+**Target Compatibility:** Android 7.0+ (`minSdk = 24`, up to Android 16 / API 36)
 
-## What's Included in v1.0.0
+## What's New in v1.0.1
 
-- **Academic Document Processing**: Multi-file upload via Android Storage Access Framework (`PDF`, `DOCX`, `PPTX`, `JPG`, `JPEG`, `PNG`) with memory-safe page streaming and scan/low-resolution quality warnings.
-- **Scientific Content Analysis & Editable Outline**: Structured extraction of chapters, definitions, Persian/English/Latin terminology, equations, visual cues, and source page traceability powered by Firebase AI Logic (`gemini-4-hydrogen` + `gemini-3.5-flash-lite` failover).
-- **Scientific Rewriting Engine**: Academic, Educational, Concise, and Exam-oriented modes in Persian RTL, English LTR, and Bilingual Persian+English/Latin formats.
-- **Scientific Image Engine**: Educational diagram generation (`gemini-nano-banana-2.1`) and source diagram reconstruction with an interactive Before/After comparison dialog and clear AI illustration disclaimers.
-- **Slide Studio & Quality Control**: Live 16:9 preview, Undo/Redo, slide reordering, single-slide regeneration, layout & text-scale customization, and automated QC audit (`Critical`, `Warning`, `Suggestion`).
-- **Real Downloadable Exports**: Editable 16:9 `.pptx` presentations, Presentation `.pdf`, and A4 Study Notes `.pdf` with Vazirmatn RTL rendering, local Export History, Save to Device, and Share Sheet support.
+- **Direct Installable APK Distribution**: Fixed GitHub Actions artifact packaging so `HIRADIA-v1.0.1.apk` is uploaded unzipped (`archive: false`) and published directly to GitHub Releases (`v1.0.1`) to prevent archive/package parsing errors on Android devices.
+- **Updated CI Pipeline (Node 24)**: Upgraded GitHub Actions workflow (`actions/checkout@v7`, `actions/setup-java@v5`, `android-actions/setup-android@v4`, `actions/upload-artifact@v7`) with automatic zero-secret debug keystore generation and `apksigner` verification.
+- **Improved Export & Document Handling**: Added memory-safe bitmap downsampling during PDF export and safer `file://` URI fallback during document ingestion.
 
-## Known Limitations
+## Core Features (v1.0.0+)
 
-- AI document analysis, rewriting, QC, and scientific image generation require active internet connectivity and Firebase AI Logic / App Check configuration (offline mode applies only to viewing saved projects and exporting previously generated decks).
-- Very large PDFs render the first 12 pages per pass to keep memory consumption safe on mid-range Android smartphones.
-- Automated QC assists with source consistency checks and is not a substitute for human academic peer review.
+- **Academic Document Processing**: Multi-file upload (`PDF`, `DOCX`, `PPTX`, `JPG`, `JPEG`, `PNG`) with paged streaming and scan/low-resolution warnings.
+- **Scientific Content Analysis & Editable Outline**: Structured extraction of chapters, definitions, Persian/English/Latin terminology, equations, and source page traceability powered by Firebase AI Logic.
+- **Scientific Rewriting & Image Engine**: Academic, Educational, Concise, and Exam-oriented rewriting modes plus educational scientific diagram generation and Before/After comparison.
+- **Slide Studio, QC & Exports**: Live 16:9 preview, Undo/Redo, single-slide regeneration, automated QC audit, and downloadable `.pptx`, Presentation `.pdf`, and A4 Study Notes `.pdf` exports with Vazirmatn Persian RTL rendering.

@@ -1,7 +1,7 @@
 # HIRADIA (هیرادیا) — Science Deck AI
 
 > **Turn Knowledge Into Visual Science**  
-> Native Android Application (`com.hiradia.academic`) • v1.0.0
+> Native Android Application (`com.hiradia.academic`) • v1.0.1
 
 ---
 
