@@ -45,7 +45,11 @@ import com.example.model.PresentationStyle
 import com.example.model.ProjectSettings
 import com.example.model.SlideCountMode
 import com.example.model.WritingStyle
+import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyEntry
+import com.example.security.EnginePreset
+import com.example.security.KeySelectionMode
+import com.example.ui.components.AiEngineConfigSection
 import com.example.ui.components.ApiKeyPoolSection
 import com.example.ui.components.parseHexColor
 
@@ -56,11 +60,16 @@ fun SettingsScreen(
     uiLanguage: UiLanguage,
     darkMode: Boolean,
     apiKeys: List<ApiKeyEntry>,
+    executionConfig: AiExecutionConfig,
     onUpdateSettings: (ProjectSettings) -> Unit,
     onToggleUiLanguage: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
+    onApplyPreset: (EnginePreset) -> Unit,
+    onSelectPrimaryModel: (String) -> Unit,
+    onSelectKeyMode: (KeySelectionMode) -> Unit,
     onAddApiKeys: (String, String) -> Unit,
-    onUpdateApiKey: (String, String, String) -> Unit,
+    onUpdateApiKey: (String, String, String, Int) -> Unit,
+    onMoveKeyPriority: (String, Int) -> Unit,
     onToggleApiKey: (String, Boolean) -> Unit,
     onRemoveApiKey: (String) -> Unit,
     onTestApiKey: (String) -> Unit,
@@ -109,13 +118,26 @@ fun SettingsScreen(
                 }
             }
 
-            // Multi-API Key Pool Manager (Primary Independent Analysis Engine)
+            // Smart Engine Presets, Model Choice & Key Mode
+            item {
+                AiEngineConfigSection(
+                    config = executionConfig,
+                    uiLanguage = uiLanguage,
+                    onApplyPreset = onApplyPreset,
+                    onSelectModel = onSelectPrimaryModel,
+                    onSelectKeyMode = onSelectKeyMode
+                )
+            }
+
+            // Multi-API Key Pool Manager (Priority, Status, Test, Toggle)
             item {
                 ApiKeyPoolSection(
                     apiKeys = apiKeys,
+                    activeModelName = executionConfig.primaryModel,
                     uiLanguage = uiLanguage,
                     onAddKeys = onAddApiKeys,
                     onUpdateKey = onUpdateApiKey,
+                    onMovePriority = onMoveKeyPriority,
                     onToggleKey = onToggleApiKey,
                     onRemoveKey = onRemoveApiKey,
                     onTestKey = onTestApiKey,

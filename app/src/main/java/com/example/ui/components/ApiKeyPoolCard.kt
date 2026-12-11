@@ -9,20 +9,21 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
+import androidx.compose.material.icons.rounded.ArrowUpward
+import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Bolt
-import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
-import androidx.compose.material.icons.rounded.HourglassTop
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -50,12 +51,12 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -65,20 +66,23 @@ import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
 import com.example.security.ApiKeyEntry
 import com.example.security.ApiKeyStatus
-import com.example.ui.state.AnalysisLiveStatus
+import com.example.service.AnalysisLiveStatus
 import com.example.ui.theme.ScientificError
 import com.example.ui.theme.ScientificErrorBg
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
 import com.example.ui.theme.ScientificWarningBg
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ApiKeyPoolSection(
     apiKeys: List<ApiKeyEntry>,
+    activeModelName: String,
     uiLanguage: UiLanguage,
     onAddKeys: (rawInput: String, label: String) -> Unit,
-    onUpdateKey: (id: String, label: String, key: String) -> Unit,
+    onUpdateKey: (id: String, label: String, key: String, priority: Int) -> Unit,
+    onMovePriority: (id: String, delta: Int) -> Unit,
     onToggleKey: (id: String, enabled: Boolean) -> Unit,
     onRemoveKey: (id: String) -> Unit,
     onTestKey: (id: String) -> Unit,
@@ -141,18 +145,17 @@ fun ApiKeyPoolSection(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StatusPill(
-                    text = if (isFa) "کلید آماده: $readyCount از ${apiKeys.size}" else "Ready: $readyCount / ${apiKeys.size}",
+                    text = if (isFa) "آماده: $readyCount از ${apiKeys.size}" else "Ready: $readyCount / ${apiKeys.size}",
                     highlight = readyCount > 0
                 )
                 if (cooldownCount > 0) {
                     StatusPill(
-                        text = if (isFa) "در خنک‌سازی: $cooldownCount" else "Cooldown: $cooldownCount",
+                        text = if (isFa) "محدودیت/خنک‌سازی: $cooldownCount" else "Cooldown: $cooldownCount",
                         warning = true
                     )
                 }
                 StatusPill(
-                    text = if (isFa) "هم‌زمانی مجاز: ${readyCount.coerceIn(1, 4)}x" else "Parallelism: ${readyCount.coerceIn(1, 4)}x",
-                    highlight = readyCount > 1
+                    text = if (isFa) "مدل تست: $activeModelName" else "Test model: $activeModelName"
                 )
             }
 
@@ -167,7 +170,7 @@ fun ApiKeyPoolSection(
             OutlinedTextField(
                 value = newKeyInput,
                 onValueChange = { newKeyInput = it },
-                label = { Text(if (isFa) "کلید(های) Gemini API — می‌توانید چند کلید را خط‌به‌خط وارد کنید" else "Gemini API Key(s) — paste one or multiple lines") },
+                label = { Text(if (isFa) "کلید(های) Gemini API — چند کلید را خط‌به‌خط وارد کنید" else "Gemini API Key(s) — one or multiple lines") },
                 minLines = 2,
                 maxLines = 4,
                 modifier = Modifier.fillMaxWidth().testTag("api_key_value_input")
@@ -197,9 +200,9 @@ fun ApiKeyPoolSection(
                 ) {
                     Text(
                         text = if (isFa) {
-                            "هنوز کلید API اضافه نشده است. برای تحلیل سریع و مستقل PDFهای چندصفحه‌ای، یک یا چند کلید Gemini API وارد کنید."
+                            "هنوز کلید API اضافه نشده است. برای تحلیل سریع و تا ۷۰ صفحه‌ای، یک یا چند کلید Gemini API اضافه کنید."
                         } else {
-                            "No API keys saved yet. Add 1 or more Gemini API keys for fast parallel PDF analysis."
+                            "No API keys saved yet. Add 1 or more Gemini API keys for fast parallel PDF analysis up to 70 pages."
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = ScientificWarning,
@@ -208,12 +211,16 @@ fun ApiKeyPoolSection(
                 }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    apiKeys.forEach { entry ->
+                    apiKeys.forEachIndexed { idx, entry ->
                         ApiKeyItemCard(
                             entry = entry,
+                            canMoveUp = idx > 0,
+                            canMoveDown = idx < apiKeys.lastIndex,
                             nowMs = nowMs,
                             isFa = isFa,
                             testButtonLabel = strings.testKeyAction,
+                            onMoveUp = { onMovePriority(entry.id, -1) },
+                            onMoveDown = { onMovePriority(entry.id, 1) },
                             onToggle = { onToggleKey(entry.id, it) },
                             onTest = { onTestKey(entry.id) },
                             onEdit = { editingEntry = entry },
@@ -228,6 +235,7 @@ fun ApiKeyPoolSection(
     editingEntry?.let { entry ->
         var editLabel by remember(entry.id) { mutableStateOf(entry.label) }
         var editSecret by remember(entry.id) { mutableStateOf(entry.apiKey) }
+        var editPriority by remember(entry.id) { mutableStateOf(entry.priority.toString()) }
         var revealSecret by remember(entry.id) { mutableStateOf(false) }
 
         Dialog(onDismissRequest = { editingEntry = null }) {
@@ -237,12 +245,20 @@ fun ApiKeyPoolSection(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (isFa) "ویرایش کلید API" else "Edit API Key", style = MaterialTheme.typography.titleMedium)
+                    Text(if (isFa) "ویرایش کلید و اولویت" else "Edit API Key & Priority", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = editLabel,
                         onValueChange = { editLabel = it },
                         label = { Text(if (isFa) "نام کلید" else "Label") },
                         singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editPriority,
+                        onValueChange = { input -> editPriority = input.filter { it.isDigit() }.take(2) },
+                        label = { Text(if (isFa) "اولویت (۱ = بالاترین اولویت)" else "Priority (1 = highest)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         modifier = Modifier.fillMaxWidth()
                     )
                     OutlinedTextField(
@@ -268,7 +284,8 @@ fun ApiKeyPoolSection(
                         Spacer(modifier = Modifier.width(8.dp))
                         Button(
                             onClick = {
-                                onUpdateKey(entry.id, editLabel, editSecret)
+                                val parsedPrio = editPriority.toIntOrNull()?.coerceIn(1, 99) ?: entry.priority
+                                onUpdateKey(entry.id, editLabel, editSecret, parsedPrio)
                                 editingEntry = null
                             },
                             enabled = editSecret.trim().length >= 16
@@ -285,9 +302,13 @@ fun ApiKeyPoolSection(
 @Composable
 private fun ApiKeyItemCard(
     entry: ApiKeyEntry,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
     nowMs: Long,
     isFa: Boolean,
     testButtonLabel: String,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onTest: () -> Unit,
     onEdit: () -> Unit,
@@ -309,6 +330,19 @@ private fun ApiKeyItemCard(
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer
+                ) {
+                    Text(
+                        text = if (isFa) "اولویت ${entry.priority}" else "#${entry.priority}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = entry.label,
@@ -324,10 +358,13 @@ private fun ApiKeyItemCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Switch(
-                    checked = entry.isEnabled,
-                    onCheckedChange = onToggle
-                )
+                IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move priority up", modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move priority down", modifier = Modifier.size(18.dp))
+                }
+                Switch(checked = entry.isEnabled, onCheckedChange = onToggle)
             }
 
             Row(
@@ -338,17 +375,20 @@ private fun ApiKeyItemCard(
                 val (badgeText, badgeColor) = when {
                     !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
                     effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
-                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر" else "Invalid") to ScientificError
-                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "خنک‌سازی ${cooldownSec}s" else "Cooldown ${cooldownSec}s") to ScientificWarning
-                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش" else "Active") to ScientificSuccess
-                    else -> (if (isFa) "آماده (${entry.successCount} موفق)" else "Ready (${entry.successCount} ok)") to ScientificSuccess
+                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "خطا / نامعتبر" else "Invalid") to ScientificError
+                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "محدودیت / Timeout (${cooldownSec}s)" else "Cooldown ${cooldownSec}s") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش" else "Processing") to ScientificSuccess
+                    else -> (if (isFa) "فعال و آماده (${entry.successCount} موفق)" else "Ready (${entry.successCount} ok)") to ScientificSuccess
                 }
 
                 Text(
                     text = badgeText,
                     style = MaterialTheme.typography.labelMedium,
                     color = badgeColor,
-                    fontWeight = FontWeight.SemiBold
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -384,6 +424,7 @@ private fun ApiKeyItemCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun LiveAnalysisStatusCard(
     status: AnalysisLiveStatus,
@@ -408,9 +449,13 @@ fun LiveAnalysisStatusCard(
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                     Icon(
-                        imageVector = if (status.isRunning) Icons.Rounded.Speed else Icons.Rounded.Bolt,
+                        imageVector = when {
+                            status.isPausedRetrying -> Icons.Rounded.Autorenew
+                            status.isRunning -> Icons.Rounded.Speed
+                            else -> Icons.Rounded.Bolt
+                        },
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
+                        tint = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -432,21 +477,31 @@ fun LiveAnalysisStatusCard(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 StatusPill(
                     text = if (isFa) "فعال: ${status.activeKeysCount}" else "Active: ${status.activeKeysCount}",
                     highlight = status.activeKeysCount > 0
                 )
                 if (status.coolingKeysCount > 0) {
                     StatusPill(
-                        text = if (isFa) "خنک‌سازی: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
+                        text = if (isFa) "محدودیت: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
                         warning = true
                     )
                 }
                 if (status.totalUnits > 0) {
                     StatusPill(
-                        text = "${status.completedUnits}/${status.totalUnits}",
+                        text = "${status.completedUnits}/${status.totalUnits} (${status.progressPercent}%)",
                         highlight = status.completedUnits == status.totalUnits
+                    )
+                }
+                StatusPill(text = status.currentModel)
+                if (status.retryCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "ازسرگیری خودکار #${status.retryCount}" else "Auto-resume #${status.retryCount}",
+                        warning = true
                     )
                 }
             }
@@ -456,27 +511,36 @@ fun LiveAnalysisStatusCard(
                     text = status.stage,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
-                    color = MaterialTheme.colorScheme.primary
+                    color = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary
                 )
             }
 
             if (status.isRunning && status.totalUnits > 0) {
                 LinearProgressIndicator(
-                    progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.05f, 1f) },
+                    progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.03f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
             }
 
             if (!status.lastError.isNullOrBlank()) {
                 Surface(
-                    color = ScientificErrorBg,
+                    color = if (status.isPausedRetrying) ScientificWarningBg else ScientificErrorBg,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ScientificError, modifier = Modifier.size(16.dp))
+                        Icon(
+                            imageVector = if (status.isPausedRetrying) Icons.Rounded.Autorenew else Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = if (status.isPausedRetrying) ScientificWarning else ScientificError,
+                            modifier = Modifier.size(16.dp)
+                        )
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text(status.lastError, style = MaterialTheme.typography.bodySmall, color = ScientificError)
+                        Text(
+                            text = status.lastError,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (status.isPausedRetrying) ScientificWarning else ScientificError
+                        )
                     }
                 }
             }

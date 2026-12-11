@@ -241,6 +241,40 @@ object AiSchemasAndParsers {
         )
     }
 
+    fun serializeOutlineJson(outline: ScientificOutline): JSONObject = JSONObject().apply {
+        put("mainSubject", outline.mainSubject)
+        put("detectedDiscipline", outline.detectedDiscipline)
+        put("summary", outline.summary)
+        put("learningObjectives", JSONArray(outline.learningObjectives))
+        put("visualElementsDetected", JSONArray(outline.visualElementsDetected))
+        put("sourceReferences", JSONArray(outline.sourceReferences))
+        put("terminology", JSONArray().apply {
+            outline.terminology.forEach { t ->
+                put(JSONObject().apply {
+                    put("persian", t.persian)
+                    put("english", t.english)
+                    put("latin", t.latin)
+                    put("definition", t.definition)
+                })
+            }
+        })
+        put("sections", JSONArray().apply {
+            outline.sections.forEach { s ->
+                put(JSONObject().apply {
+                    put("title", s.title)
+                    put("subtitle", s.subtitle)
+                    put("pageRef", s.pageRef)
+                    put("keyConcepts", JSONArray(s.keyConcepts))
+                    put("processes", JSONArray(s.processes))
+                    put("equationsOrTables", JSONArray(s.equationsOrTables))
+                    put("visualCue", s.visualCue)
+                    put("isUncertain", s.isUncertain)
+                    put("uncertaintyNote", s.uncertaintyNote)
+                })
+            }
+        })
+    }
+
     fun mergePartialOutlines(partials: List<ScientificOutline>, fallbackTitle: String): ScientificOutline {
         if (partials.isEmpty()) return ScientificOutline(mainSubject = fallbackTitle)
         if (partials.size == 1) return partials.first()

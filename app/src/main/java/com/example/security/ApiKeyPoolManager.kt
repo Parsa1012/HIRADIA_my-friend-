@@ -20,9 +20,148 @@ import javax.crypto.spec.GCMParameterSpec
 private const val TAG = "ApiKeyPoolManager"
 private const val PREFS_NAME = "hiradia_secure_key_pool"
 private const val PREFS_PAYLOAD_KEY = "encrypted_keys_payload"
+private const val PREFS_CONFIG_KEY = "ai_execution_config_v1"
 private const val KEYSTORE_ALIAS = "hiradia_api_key_aes"
 private const val ANDROID_KEYSTORE = "AndroidKeyStore"
 private const val AES_GCM_MODE = "AES/GCM/NoPadding"
+
+object GeminiModelCatalog {
+    const val DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
+    const val IMAGE_PRIMARY_MODEL = "gemini-3.1-flash-image"
+    const val IMAGE_FALLBACK_MODEL = "gemini-2.5-flash-image"
+
+    data class ModelOption(
+        val id: String,
+        val titleFa: String,
+        val titleEn: String,
+        val subtitleFa: String,
+        val subtitleEn: String
+    )
+
+    val supportedTextModels: List<ModelOption> = listOf(
+        ModelOption(
+            id = "gemini-3.5-flash-lite",
+            titleFa = "gemini-3.5-flash-lite (پیش‌فرض)",
+            titleEn = "gemini-3.5-flash-lite (Default)",
+            subtitleFa = "سریع، جدید، پایدار و اقتصادی برای پردازش صفحات متعدد",
+            subtitleEn = "Fast, modern, and cost-efficient for multi-page documents"
+        ),
+        ModelOption(
+            id = "gemini-2.5-flash",
+            titleFa = "gemini-2.5-flash",
+            titleEn = "gemini-2.5-flash",
+            subtitleFa = "دقت بالا در استخراج جداول، فرمول‌ها و دیاگرام‌ها",
+            subtitleEn = "High precision for complex tables, equations, and diagrams"
+        ),
+        ModelOption(
+            id = "gemini-2.5-pro",
+            titleFa = "gemini-2.5-pro",
+            titleEn = "gemini-2.5-pro",
+            subtitleFa = "استدلال عمیق علمی برای متون تخصصی سنگین",
+            subtitleEn = "Deep scientific reasoning for dense academic sources"
+        )
+    )
+
+    fun isValidTextModel(modelId: String): Boolean =
+        supportedTextModels.any { it.id == modelId }
+
+    fun normalizeModel(modelId: String?): String =
+        if (modelId != null && isValidTextModel(modelId)) modelId else DEFAULT_TEXT_MODEL
+
+    /**
+     * Ordered list of valid non-deprecated models starting with [primaryModel].
+     */
+    fun fallbackChainFor(primaryModel: String): List<String> {
+        val primary = normalizeModel(primaryModel)
+        val others = supportedTextModels.map { it.id }.filter { it != primary }
+        return listOf(primary) + others
+    }
+}
+
+enum class KeySelectionMode(val titleFa: String, val titleEn: String, val descFa: String) {
+    PRIORITY_QUEUE(
+        titleFa = "اولویت‌بندی ترتیبی",
+        titleEn = "Priority Queue",
+        descFa = "شروع از کلید اولویت ۱؛ در زمان محدودیت یا Timeout به کلید بعدی می‌رود."
+    ),
+    ROUND_ROBIN(
+        titleFa = "چرخش چرخشی (توزیع بار)",
+        titleEn = "Round-Robin",
+        descFa = "درخواست‌ها را به‌صورت مساوی بین کلیدهای فعال می‌چرخاند."
+    ),
+    CONTROLLED_CONCURRENT(
+        titleFa = "پردازش هم‌زمان کنترل‌شده",
+        titleEn = "Controlled Concurrent",
+        descFa = "اجرای موازی بچ‌ها بین کلیدهای فعال با سقف ایمن برای حداکثر سرعت."
+    )
+}
+
+enum class EnginePreset(val titleFa: String, val titleEn: String, val descFa: String) {
+    STABLE_ECONOMIC(
+        titleFa = "پایدار و اقتصادی",
+        titleEn = "Stable & Economic",
+        descFa = "اولویت ترتیبی + سرعت کنترل‌شده (۱ کارگر، بچ ۲ صفحه‌ای) برای جلوگیری از Rate Limit"
+    ),
+    HIGH_SPEED(
+        titleFa = "سرعت بالا",
+        titleEn = "High Speed",
+        descFa = "هم‌زمانی کنترل‌شده بین کلیدهای فعال (تا ۴ کارگر، بچ ۳ صفحه‌ای) برای فایل‌های بزرگ"
+    ),
+    RESILIENT_ANTI_DROP(
+        titleFa = "ضدقطعی و مقاوم",
+        titleEn = "Resilient Anti-Drop",
+        descFa = "چرخش سریع روی کلید و مدل جایگزین معتبر هنگام Timeout یا خطا با ازسرگیری فوری"
+    )
+}
+
+data class AiExecutionConfig(
+    val primaryModel: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
+    val keySelectionMode: KeySelectionMode = KeySelectionMode.PRIORITY_QUEUE,
+    val activePreset: EnginePreset? = EnginePreset.RESILIENT_ANTI_DROP,
+    val maxConcurrency: Int = 2,
+    val batchSize: Int = 2,
+    val interBatchDelayMs: Long = 400L,
+    val requestTimeoutMs: Int = 32_000,
+    val switchModelOnTransientError: Boolean = true
+) {
+    companion object {
+        fun fromPreset(preset: EnginePreset, model: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL): AiExecutionConfig {
+            val safeModel = GeminiModelCatalog.normalizeModel(model)
+            return when (preset) {
+                EnginePreset.STABLE_ECONOMIC -> AiExecutionConfig(
+                    primaryModel = safeModel,
+                    keySelectionMode = KeySelectionMode.PRIORITY_QUEUE,
+                    activePreset = preset,
+                    maxConcurrency = 1,
+                    batchSize = 2,
+                    interBatchDelayMs = 900L,
+                    requestTimeoutMs = 45_000,
+                    switchModelOnTransientError = false
+                )
+                EnginePreset.HIGH_SPEED -> AiExecutionConfig(
+                    primaryModel = safeModel,
+                    keySelectionMode = KeySelectionMode.CONTROLLED_CONCURRENT,
+                    activePreset = preset,
+                    maxConcurrency = 4,
+                    batchSize = 3,
+                    interBatchDelayMs = 150L,
+                    requestTimeoutMs = 35_000,
+                    switchModelOnTransientError = true
+                )
+                EnginePreset.RESILIENT_ANTI_DROP -> AiExecutionConfig(
+                    primaryModel = safeModel,
+                    keySelectionMode = KeySelectionMode.ROUND_ROBIN,
+                    activePreset = preset,
+                    maxConcurrency = 2,
+                    batchSize = 2,
+                    interBatchDelayMs = 400L,
+                    requestTimeoutMs = 30_000,
+                    switchModelOnTransientError = true
+                )
+            }
+        }
+    }
+}
 
 enum class ApiKeyStatus {
     READY,
@@ -36,6 +175,7 @@ data class ApiKeyEntry(
     val id: String = UUID.randomUUID().toString(),
     val label: String,
     val apiKey: String,
+    val priority: Int = 1,
     val isEnabled: Boolean = true,
     val status: ApiKeyStatus = ApiKeyStatus.READY,
     val cooldownUntilMs: Long = 0L,
@@ -75,6 +215,8 @@ fun maskApiKey(raw: String): String {
 interface KeyVaultStorage {
     fun loadRaw(): String?
     fun saveRaw(payload: String)
+    fun loadConfigRaw(): String? = null
+    fun saveConfigRaw(payload: String) {}
 }
 
 class AndroidKeystoreVaultStorage(context: Context) : KeyVaultStorage {
@@ -103,6 +245,12 @@ class AndroidKeystoreVaultStorage(context: Context) : KeyVaultStorage {
             payload
         }
         prefs.edit().putString(PREFS_PAYLOAD_KEY, stored).apply()
+    }
+
+    override fun loadConfigRaw(): String? = prefs.getString(PREFS_CONFIG_KEY, null)
+
+    override fun saveConfigRaw(payload: String) {
+        prefs.edit().putString(PREFS_CONFIG_KEY, payload).apply()
     }
 
     private fun getOrCreateAesKey(): SecretKey {
@@ -158,6 +306,9 @@ class ApiKeyPoolManager(
     private val _keys = MutableStateFlow<List<ApiKeyEntry>>(loadFromVault())
     val keys: StateFlow<List<ApiKeyEntry>> = _keys.asStateFlow()
 
+    private val _executionConfig = MutableStateFlow<AiExecutionConfig>(loadConfigFromVault())
+    val executionConfig: StateFlow<AiExecutionConfig> = _executionConfig.asStateFlow()
+
     fun currentSummary(nowMs: Long = clockMs()): ApiKeyPoolSummary {
         val list = _keys.value
         val enabled = list.filter { it.isEnabled }
@@ -171,11 +322,59 @@ class ApiKeyPoolManager(
     }
 
     fun activeConcurrencyLimit(): Int {
-        val ready = currentSummary().readyCount
-        return ready.coerceIn(1, 4)
+        val cfg = _executionConfig.value
+        val ready = currentSummary().readyCount.coerceAtLeast(1)
+        return when (cfg.keySelectionMode) {
+            KeySelectionMode.PRIORITY_QUEUE -> cfg.maxConcurrency.coerceIn(1, 2).coerceAtMost(ready)
+            KeySelectionMode.ROUND_ROBIN -> cfg.maxConcurrency.coerceIn(1, 3).coerceAtMost(ready)
+            KeySelectionMode.CONTROLLED_CONCURRENT -> cfg.maxConcurrency.coerceIn(1, 4).coerceAtMost(ready)
+        }
     }
 
     fun hasAnyEnabledKey(): Boolean = _keys.value.any { it.isEnabled }
+
+    suspend fun updateExecutionConfig(transform: (AiExecutionConfig) -> AiExecutionConfig) = mutex.withLock {
+        val next = transform(_executionConfig.value).let { cfg ->
+            cfg.copy(
+                primaryModel = GeminiModelCatalog.normalizeModel(cfg.primaryModel),
+                maxConcurrency = cfg.maxConcurrency.coerceIn(1, 4),
+                batchSize = cfg.batchSize.coerceIn(1, 6),
+                requestTimeoutMs = cfg.requestTimeoutMs.coerceIn(12_000, 90_000)
+            )
+        }
+        _executionConfig.value = next
+        persistConfigToVault(next)
+    }
+
+    suspend fun applyPreset(preset: EnginePreset) = mutex.withLock {
+        val currentModel = _executionConfig.value.primaryModel
+        val next = AiExecutionConfig.fromPreset(preset, currentModel)
+        _executionConfig.value = next
+        persistConfigToVault(next)
+    }
+
+    suspend fun setPrimaryModel(modelId: String) = mutex.withLock {
+        val next = _executionConfig.value.copy(
+            primaryModel = GeminiModelCatalog.normalizeModel(modelId)
+        )
+        _executionConfig.value = next
+        persistConfigToVault(next)
+    }
+
+    suspend fun setKeySelectionMode(mode: KeySelectionMode) = mutex.withLock {
+        val nextConcurrency = when (mode) {
+            KeySelectionMode.PRIORITY_QUEUE -> 1
+            KeySelectionMode.ROUND_ROBIN -> 2
+            KeySelectionMode.CONTROLLED_CONCURRENT -> 4
+        }
+        val next = _executionConfig.value.copy(
+            keySelectionMode = mode,
+            activePreset = null,
+            maxConcurrency = nextConcurrency
+        )
+        _executionConfig.value = next
+        persistConfigToVault(next)
+    }
 
     suspend fun addKeys(rawInput: String, customLabel: String = ""): Int = mutex.withLock {
         val parsed = rawInput.split('\n', ',', ';', ' ')
@@ -185,6 +384,7 @@ class ApiKeyPoolManager(
         if (parsed.isEmpty()) return@withLock 0
 
         val current = _keys.value.toMutableList()
+        var nextPriority = (current.maxOfOrNull { it.priority } ?: 0) + 1
         var added = 0
         parsed.forEach { keyStr ->
             val exists = current.any { it.apiKey == keyStr }
@@ -198,6 +398,7 @@ class ApiKeyPoolManager(
                 current += ApiKeyEntry(
                     label = label,
                     apiKey = keyStr,
+                    priority = nextPriority++,
                     isEnabled = true,
                     status = ApiKeyStatus.READY
                 )
@@ -205,13 +406,19 @@ class ApiKeyPoolManager(
             }
         }
         if (added > 0) {
-            _keys.value = current
-            persistToVault(current)
+            val sorted = current.sortedBy { it.priority }
+            _keys.value = sorted
+            persistToVault(sorted)
         }
         added
     }
 
-    suspend fun updateKey(id: String, newLabel: String, newKey: String): Boolean = mutex.withLock {
+    suspend fun updateKey(
+        id: String,
+        newLabel: String,
+        newKey: String,
+        newPriority: Int? = null
+    ): Boolean = mutex.withLock {
         val cleanKey = newKey.trim()
         if (cleanKey.length < 16) return@withLock false
         val next = _keys.value.map { entry ->
@@ -220,15 +427,38 @@ class ApiKeyPoolManager(
                 entry.copy(
                     label = newLabel.trim().ifBlank { entry.label },
                     apiKey = cleanKey,
+                    priority = (newPriority ?: entry.priority).coerceIn(1, 99),
                     status = if (keyChanged) ApiKeyStatus.READY else entry.status,
                     cooldownUntilMs = if (keyChanged) 0L else entry.cooldownUntilMs,
                     lastError = if (keyChanged) null else entry.lastError
                 )
             } else entry
-        }
+        }.sortedBy { it.priority }
         _keys.value = next
         persistToVault(next)
         true
+    }
+
+    suspend fun setKeyPriority(id: String, newPriority: Int) = mutex.withLock {
+        val clamped = newPriority.coerceIn(1, 99)
+        val next = _keys.value.map { entry ->
+            if (entry.id == id) entry.copy(priority = clamped) else entry
+        }.sortedBy { it.priority }
+        _keys.value = next
+        persistToVault(next)
+    }
+
+    suspend fun moveKeyPriority(id: String, delta: Int) = mutex.withLock {
+        val sorted = _keys.value.sortedBy { it.priority }.toMutableList()
+        val idx = sorted.indexOfFirst { it.id == id }
+        if (idx == -1) return@withLock
+        val targetIdx = (idx + delta).coerceIn(0, sorted.lastIndex)
+        if (idx == targetIdx) return@withLock
+        val item = sorted.removeAt(idx)
+        sorted.add(targetIdx, item)
+        val reindexed = sorted.mapIndexed { pos, entry -> entry.copy(priority = pos + 1) }
+        _keys.value = reindexed
+        persistToVault(reindexed)
     }
 
     suspend fun toggleKey(id: String, enabled: Boolean) = mutex.withLock {
@@ -283,10 +513,13 @@ class ApiKeyPoolManager(
     }
 
     /**
-     * Picks the next available key using round-robin load balancing across non-cooling keys.
-     * Refreshes expired cooldowns automatically.
+     * Picks the next available key according to [mode] (defaulting to current configured mode).
+     * Automatically refreshes expired cooldowns.
      */
-    suspend fun acquireKey(excludedIds: Set<String> = emptySet()): ApiKeyEntry? = mutex.withLock {
+    suspend fun acquireKey(
+        excludedIds: Set<String> = emptySet(),
+        mode: KeySelectionMode = _executionConfig.value.keySelectionMode
+    ): ApiKeyEntry? = mutex.withLock {
         val now = clockMs()
         val refreshed = _keys.value.map { entry ->
             if (entry.status == ApiKeyStatus.COOLDOWN && entry.cooldownUntilMs <= now) {
@@ -294,14 +527,23 @@ class ApiKeyPoolManager(
             } else entry
         }
 
-        val candidates = refreshed.filter { it.isAvailableAt(now) && it.id !in excludedIds }
+        val candidates = refreshed
+            .filter { it.isAvailableAt(now) && it.id !in excludedIds }
+            .sortedBy { it.priority }
+
         if (candidates.isEmpty()) {
             _keys.value = refreshed
             return@withLock null
         }
 
-        val selected = candidates[roundRobinCursor % candidates.size]
-        roundRobinCursor = (roundRobinCursor + 1) % Int.MAX_VALUE
+        val selected = when (mode) {
+            KeySelectionMode.PRIORITY_QUEUE -> candidates.first()
+            KeySelectionMode.ROUND_ROBIN, KeySelectionMode.CONTROLLED_CONCURRENT -> {
+                val pick = candidates[roundRobinCursor % candidates.size]
+                roundRobinCursor = (roundRobinCursor + 1) % Int.MAX_VALUE
+                pick
+            }
+        }
 
         _keys.value = refreshed.map { entry ->
             if (entry.id == selected.id) {
@@ -329,13 +571,13 @@ class ApiKeyPoolManager(
     }
 
     suspend fun markCooldown(id: String, cooldownMs: Long, reason: String) = mutex.withLock {
-        val until = clockMs() + cooldownMs.coerceIn(5_000L, 180_000L)
+        val until = clockMs() + cooldownMs.coerceIn(4_000L, 180_000L)
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
                 entry.copy(
                     status = ApiKeyStatus.COOLDOWN,
                     cooldownUntilMs = until,
-                    lastError = reason.take(140)
+                    lastError = reason.take(160)
                 )
             } else entry
         }
@@ -347,7 +589,7 @@ class ApiKeyPoolManager(
                 entry.copy(
                     status = ApiKeyStatus.INVALID,
                     cooldownUntilMs = 0L,
-                    lastError = reason.take(140)
+                    lastError = reason.take(160)
                 )
             } else entry
         }
@@ -368,7 +610,7 @@ class ApiKeyPoolManager(
         return runCatching {
             raw.lineSequence()
                 .map { it.trim() }
-                .filter { it.startsWith("V1\t") }
+                .filter { it.startsWith("V1\t") || it.startsWith("V2\t") }
                 .mapIndexedNotNull { idx, line ->
                     val parts = line.split('\t')
                     if (parts.size < 5) return@mapIndexedNotNull null
@@ -377,29 +619,78 @@ class ApiKeyPoolManager(
                     val key = decodeHexUtf8(parts[3]).trim()
                     if (key.isBlank()) return@mapIndexedNotNull null
                     val enabled = parts[4] != "0"
+                    val priority = if (parts[0] == "V2" && parts.size >= 6) {
+                        parts[5].toIntOrNull()?.coerceIn(1, 99) ?: (idx + 1)
+                    } else {
+                        idx + 1
+                    }
                     ApiKeyEntry(
                         id = id,
                         label = label,
                         apiKey = key,
+                        priority = priority,
                         isEnabled = enabled,
                         status = ApiKeyStatus.READY
                     )
                 }
+                .sortedBy { it.priority }
                 .toList()
         }.getOrDefault(emptyList())
     }
 
     private fun persistToVault(list: List<ApiKeyEntry>) {
-        val serialized = list.joinToString("\n") { entry ->
+        val serialized = list.sortedBy { it.priority }.joinToString("\n") { entry ->
             listOf(
-                "V1",
+                "V2",
                 encodeHexUtf8(entry.id),
                 encodeHexUtf8(entry.label),
                 encodeHexUtf8(entry.apiKey),
-                if (entry.isEnabled) "1" else "0"
+                if (entry.isEnabled) "1" else "0",
+                entry.priority.toString()
             ).joinToString("\t")
         }
         storage.saveRaw(serialized)
+    }
+
+    private fun loadConfigFromVault(): AiExecutionConfig {
+        val raw = storage.loadConfigRaw() ?: return AiExecutionConfig()
+        val parts = raw.split('\t')
+        if (parts.size < 8 || parts[0] != "CFG1") return AiExecutionConfig()
+        val model = GeminiModelCatalog.normalizeModel(parts[1])
+        val mode = runCatching { KeySelectionMode.valueOf(parts[2]) }.getOrDefault(KeySelectionMode.PRIORITY_QUEUE)
+        val preset = parts[3].takeIf { it != "NONE" }?.let { name ->
+            runCatching { EnginePreset.valueOf(name) }.getOrNull()
+        }
+        val concurrency = parts[4].toIntOrNull()?.coerceIn(1, 4) ?: 2
+        val batchSize = parts[5].toIntOrNull()?.coerceIn(1, 6) ?: 2
+        val delayMs = parts[6].toLongOrNull()?.coerceIn(0L, 5000L) ?: 400L
+        val timeoutMs = parts[7].toIntOrNull()?.coerceIn(12_000, 90_000) ?: 32_000
+        val switchModel = parts.getOrNull(8) != "0"
+        return AiExecutionConfig(
+            primaryModel = model,
+            keySelectionMode = mode,
+            activePreset = preset,
+            maxConcurrency = concurrency,
+            batchSize = batchSize,
+            interBatchDelayMs = delayMs,
+            requestTimeoutMs = timeoutMs,
+            switchModelOnTransientError = switchModel
+        )
+    }
+
+    private fun persistConfigToVault(cfg: AiExecutionConfig) {
+        val serialized = listOf(
+            "CFG1",
+            cfg.primaryModel,
+            cfg.keySelectionMode.name,
+            cfg.activePreset?.name ?: "NONE",
+            cfg.maxConcurrency.toString(),
+            cfg.batchSize.toString(),
+            cfg.interBatchDelayMs.toString(),
+            cfg.requestTimeoutMs.toString(),
+            if (cfg.switchModelOnTransientError) "1" else "0"
+        ).joinToString("\t")
+        storage.saveConfigRaw(serialized)
     }
 
     private fun encodeHexUtf8(value: String): String {

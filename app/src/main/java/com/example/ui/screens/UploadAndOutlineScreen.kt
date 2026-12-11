@@ -63,8 +63,8 @@ import com.example.model.HiradiaProject
 import com.example.model.OutlineSection
 import com.example.model.UploadedDocItem
 import com.example.processing.DocumentProcessor
+import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.LiveAnalysisStatusCard
-import com.example.ui.state.AnalysisLiveStatus
 import com.example.ui.theme.ScientificWarning
 import com.example.ui.theme.ScientificWarningBg
 import java.io.File
@@ -79,6 +79,7 @@ fun UploadAndOutlineScreen(
     onPickFiles: () -> Unit,
     onRemoveDoc: (String) -> Unit,
     onAnalyzeDocuments: () -> Unit,
+    onCancelAnalysis: () -> Unit,
     onOpenApiKeysSettings: () -> Unit,
     onUpdateSection: (OutlineSection) -> Unit,
     onAddSection: () -> Unit,
@@ -209,14 +210,27 @@ fun UploadAndOutlineScreen(
             }
 
             item {
-                Button(
-                    onClick = onAnalyzeDocuments,
-                    enabled = project.documents.isNotEmpty(),
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("analyze_documents_button")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Rounded.Science, contentDescription = null)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(strings.analyzeDocumentBtn)
+                    Button(
+                        onClick = onAnalyzeDocuments,
+                        enabled = project.documents.isNotEmpty(),
+                        modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("analyze_documents_button")
+                    ) {
+                        Icon(Icons.Rounded.Science, contentDescription = null)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.analyzeDocumentBtn)
+                    }
+                    if (analysisStatus.isRunning) {
+                        OutlinedButton(
+                            onClick = onCancelAnalysis,
+                            modifier = Modifier.heightIn(min = 52.dp).testTag("cancel_analysis_inline_button")
+                        ) {
+                            Text(strings.cancelOperation, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                 }
             }
 

@@ -1,12 +1,18 @@
 package com.example
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -15,22 +21,28 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.Autorenew
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -45,6 +57,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -52,6 +65,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -62,6 +76,7 @@ import androidx.navigation.compose.rememberNavController
 import com.example.localization.LocalAppStrings
 import com.example.model.ExportRecord
 import com.example.security.configureAppCheck
+import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.TaskStatusBanner
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HelpScreen
@@ -71,6 +86,7 @@ import com.example.ui.screens.SlideStudioScreen
 import com.example.ui.screens.UploadAndOutlineScreen
 import com.example.ui.state.HiradiaViewModel
 import com.example.ui.theme.HiradiaTheme
+import com.example.ui.theme.ScientificWarning
 import java.io.File
 
 object HiradiaRoutes {
@@ -128,10 +144,27 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val taskState by viewModel.taskState.collectAsStateWithLifecycle()
     val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
     val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
+    val executionConfig by viewModel.executionConfig.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
 
     var pendingSaveRecord by remember { mutableStateOf<ExportRecord?>(null) }
+
+    val notificationPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.analyzeDocuments()
+    }
+
+    val startAnalysisWithNotifPerm: () -> Unit = {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            notificationPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+        } else {
+            viewModel.analyzeDocuments()
+        }
+    }
 
     val openDocsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
@@ -212,29 +245,36 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
             topBar = {
-                CenterAlignedTopAppBar(
-                    title = {
-                        Text(
-                            text = if (currentRoute == HiradiaRoutes.HELP) strings.helpAndGuide else strings.persianBrand,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                Column {
+                    CenterAlignedTopAppBar(
+                        title = {
+                            Text(
+                                text = if (currentRoute == HiradiaRoutes.HELP) strings.helpAndGuide else strings.persianBrand,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = { navigateTo(HiradiaRoutes.HELP) },
+                                modifier = Modifier.testTag("topbar_help_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = strings.helpAndGuide)
+                            }
+                        },
+                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            titleContentColor = MaterialTheme.colorScheme.primary
                         )
-                    },
-                    actions = {
-                        IconButton(
-                            onClick = { navigateTo(HiradiaRoutes.HELP) },
-                            modifier = Modifier.testTag("topbar_help_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = strings.helpAndGuide)
-                        }
-                    },
-                    colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        titleContentColor = MaterialTheme.colorScheme.primary
                     )
-                )
+                    TopToolbarAnalysisProgressStrip(
+                        status = analysisStatus,
+                        onOpenAnalyze = { navigateTo(HiradiaRoutes.ANALYZE) },
+                        onCancel = { viewModel.cancelActiveTask() }
+                    )
+                }
             },
             bottomBar = {
                 if (!useRail) {
@@ -330,7 +370,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onProjectTitleChange = { viewModel.updateProjectTitle(it) },
                                     onPickFiles = launchDocumentPicker,
                                     onRemoveDoc = { viewModel.removeDocument(it) },
-                                    onAnalyzeDocuments = { viewModel.analyzeDocuments() },
+                                    onAnalyzeDocuments = startAnalysisWithNotifPerm,
+                                    onCancelAnalysis = { viewModel.cancelActiveTask() },
                                     onOpenApiKeysSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
                                     onUpdateSection = { viewModel.updateOutlineSection(it) },
                                     onAddSection = { viewModel.addOutlineSection() },
@@ -348,11 +389,16 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     uiLanguage = uiLanguage,
                                     darkMode = darkMode,
                                     apiKeys = apiKeys,
+                                    executionConfig = executionConfig,
                                     onUpdateSettings = { viewModel.updateSettings(it) },
                                     onToggleUiLanguage = { viewModel.toggleUiLanguage() },
                                     onToggleDarkMode = { viewModel.setDarkMode(it) },
+                                    onApplyPreset = { viewModel.applyEnginePreset(it) },
+                                    onSelectPrimaryModel = { viewModel.selectPrimaryModel(it) },
+                                    onSelectKeyMode = { viewModel.selectKeySelectionMode(it) },
                                     onAddApiKeys = { raw, label -> viewModel.addApiKeys(raw, label) },
-                                    onUpdateApiKey = { id, lbl, key -> viewModel.updateApiKey(id, lbl, key) },
+                                    onUpdateApiKey = { id, lbl, key, prio -> viewModel.updateApiKey(id, lbl, key, prio) },
+                                    onMoveKeyPriority = { id, delta -> viewModel.moveKeyPriority(id, delta) },
                                     onToggleApiKey = { id, en -> viewModel.toggleApiKey(id, en) },
                                     onRemoveApiKey = { viewModel.removeApiKey(it) },
                                     onTestApiKey = { viewModel.testApiKey(it) },
@@ -411,3 +457,71 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
         }
     }
 }
+
+@Composable
+private fun TopToolbarAnalysisProgressStrip(
+    status: AnalysisLiveStatus,
+    onOpenAnalyze: () -> Unit,
+    onCancel: () -> Unit
+) {
+    AnimatedVisibility(visible = status.isRunning) {
+        Surface(
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable { onOpenAnalyze() }
+                .testTag("toolbar_live_progress_strip")
+        ) {
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                        Icon(
+                            imageVector = if (status.isPausedRetrying) Icons.Rounded.Autorenew else Icons.Rounded.Speed,
+                            contentDescription = null,
+                            tint = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${status.progressPercent}% • ${status.completedUnits}/${status.totalUnits.coerceAtLeast(1)} • ${status.stage}",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${status.currentModel} • ${status.activeKeysCount} کلید آماده",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                        Icon(
+                            imageVector = Icons.Rounded.Cancel,
+                            contentDescription = "Cancel",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (status.totalUnits > 0) {
+                    LinearProgressIndicator(
+                        progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.03f, 1f) },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+        }
+    }
+}
+

@@ -30,28 +30,35 @@ class GeminiRestClient {
         val bytes: ByteArray
     )
 
-    suspend fun validateApiKey(apiKey: String): Result<String> = withContext(Dispatchers.IO) {
+    suspend fun validateApiKey(
+        apiKey: String,
+        modelName: String = com.example.security.GeminiModelCatalog.DEFAULT_TEXT_MODEL
+    ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val conn = (URL("$BASE_URL/models?pageSize=5").openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = 12_000
-                readTimeout = 12_000
-                setRequestProperty("X-goog-api-key", apiKey.trim())
+            val payload = JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            JSONArray().put(JSONObject().put("text", "Reply with OK"))
+                        )
+                    )
+                )
+                put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("maxOutputTokens", 8)
+                        .put("temperature", 0.0)
+                )
             }
-            try {
-                val code = conn.responseCode
-                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
-                val body = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-                if (code !in 200..299) {
-                    val msg = parseApiError(body, code)
-                    throw GeminiHttpException(code, parseRetryAfter(conn), msg)
-                }
-                val models = JSONObject(body).optJSONArray("models")
-                val count = models?.length() ?: 0
-                "OK ($count+ models accessible)"
-            } finally {
-                conn.disconnect()
-            }
+            executePost(
+                urlStr = "$BASE_URL/models/${modelName.trim()}:generateContent",
+                apiKey = apiKey,
+                bodyJson = payload.toString(),
+                timeoutMs = 15_000
+            )
+            "OK ($modelName)"
         }
     }
 

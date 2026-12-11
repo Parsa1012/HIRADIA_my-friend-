@@ -2,7 +2,6 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.util.Log
 import com.example.model.DeckLanguage
 import com.example.model.IssueSeverity
 import com.example.model.ProjectSettings
@@ -14,6 +13,7 @@ import com.example.model.SlideLayoutType
 import com.example.model.UploadedDocItem
 import com.example.processing.DocumentProcessor
 import com.example.security.ApiKeyPoolManager
+import com.example.security.GeminiModelCatalog
 import com.example.security.isFirebaseReady
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
@@ -38,30 +38,37 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
-private const val TAG = "ScientificAiEngine"
-private const val PRIMARY_TIMEOUT_MS = 30_000L
-private const val FALLBACK_TIMEOUT_MS = 40_000L
+private const val PRIMARY_TIMEOUT_MS = 32_000L
+private const val FALLBACK_TIMEOUT_MS = 42_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
 
-private const val REST_PRIMARY_MODEL = "gemini-2.5-flash"
-private const val REST_FALLBACK_MODEL = "gemini-2.5-flash-lite"
-private const val REST_IMAGE_PRIMARY_MODEL = "gemini-3.1-flash-image"
-private const val REST_IMAGE_FALLBACK_MODEL = "gemini-2.5-flash-image"
+class RecoverableAnalysisException(
+    val userMessage: String,
+    val suggestedDelayMs: Long = 8_000L,
+    cause: Throwable? = null
+) : Exception(userMessage, cause)
 
 data class AnalysisProgressUpdate(
     val stage: String,
     val completedUnits: Int,
     val totalUnits: Int,
+    val currentModel: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
+    val currentPageLabel: String = "",
     val logMessage: String? = null
 )
 
@@ -104,7 +111,7 @@ class ScientificAiEngine(
 
     private fun firebaseImageModel(): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = "gemini-nano-banana-2.1",
+            modelName = GeminiModelCatalog.IMAGE_PRIMARY_MODEL,
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
             }
@@ -120,10 +127,6 @@ class ScientificAiEngine(
         return false
     }
 
-    /**
-     * Executes an AI JSON call using the Multi-API Key Pool first (zero Firebase dependency),
-     * with automatic 429/Quota cooldown, key rotation, and optional Firebase AI Logic fallback.
-     */
     private suspend fun executeJsonWithPoolOrFirebase(
         promptText: String,
         images: List<GeminiRestClient.InlineImage> = emptyList(),
@@ -133,88 +136,113 @@ class ScientificAiEngine(
         onLog: (String) -> Unit = {}
     ): String {
         if (apiKeyPool.hasAnyEnabledKey()) {
-            return executeViaKeyPool(onLog) { apiKey, modelName ->
+            val cfg = apiKeyPool.executionConfig.value
+            return executeViaKeyPool(onLog) { apiKey, modelName, timeoutMs ->
                 restClient.generateJson(
                     apiKey = apiKey,
                     modelName = modelName,
                     promptText = promptText,
                     images = images,
-                    responseSchemaJson = restSchema
+                    responseSchemaJson = restSchema,
+                    timeoutMs = timeoutMs
                 )
             }
         }
 
         if (!isFirebaseReady(context)) {
-            error(
-                "هیچ کلید API فعالی در استخر تنظیم نشده و Firebase هم در دسترس نیست. لطفاً در بخش تنظیمات حداقل یک کلید Gemini API اضافه کنید."
-            )
+            error("هیچ کلید API فعالی در استخر ثبت نشده است. لطفاً در تنظیمات حداقل یک کلید Gemini API اضافه کنید.")
         }
 
-        onLog("استفاده از مسیر پشتیبان Firebase AI Logic (کلید API محلی ثبت نشده است)")
-        val primary = firebaseStructuredModel(firebaseSchema, "gemini-4-hydrogen", ThinkingLevel.LOW)
-        val fallback = firebaseStructuredModel(firebaseSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+        val cfg = apiKeyPool.executionConfig.value
+        val chain = GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
+        val primaryModel = chain.first()
+        val fallbackModel = chain.getOrElse(1) { GeminiModelCatalog.DEFAULT_TEXT_MODEL }
+
+        onLog("مسیر پشتیبان Firebase با مدل $primaryModel")
+        val primary = firebaseStructuredModel(firebaseSchema, primaryModel, ThinkingLevel.LOW)
+        val fallback = firebaseStructuredModel(firebaseSchema, fallbackModel, ThinkingLevel.MINIMAL)
         val promptContent: Content = content {
             text(promptText)
             rawBitmapsForFirebase.forEach { image(it) }
         }
         return try {
             withTimeout(PRIMARY_TIMEOUT_MS) {
-                buildString {
-                    primary.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
-                }
+                buildString { primary.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            onLog("مدل اصلی Firebase با تاخیر مواجه شد؛ سوییچ به مدل سریع‌تر...")
+            onLog("تاخیر در مدل اصلی؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
             withTimeout(FALLBACK_TIMEOUT_MS) {
-                buildString {
-                    fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
-                }
+                buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             if (!isTransientFirebaseFailure(e)) throw e
-            onLog("خطای موقت Firebase؛ سوییچ به مدل پشتیبان...")
+            onLog("خطای موقت؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
             withTimeout(FALLBACK_TIMEOUT_MS) {
-                buildString {
-                    fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
-                }
+                buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         }
     }
 
     private suspend fun <T> executeViaKeyPool(
         onLog: (String) -> Unit,
-        block: suspend (apiKey: String, modelName: String) -> T
+        block: suspend (apiKey: String, modelName: String, timeoutMs: Int) -> T
     ): T {
-        val triedInvalidOrFailed = mutableSetOf<String>()
+        val cfg = apiKeyPool.executionConfig.value
+        val modelChain = GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
+        var modelIdx = 0
+        val triedKeysInRound = mutableSetOf<String>()
         var lastException: Exception? = null
-        val maxAttempts = (apiKeyPool.currentSummary().enabledCount * 2).coerceIn(3, 12)
-        var modelName = REST_PRIMARY_MODEL
+        val enabledCount = apiKeyPool.currentSummary().enabledCount.coerceAtLeast(1)
+        val maxAttempts = (enabledCount * modelChain.size * 2).coerceIn(4, 18)
 
         for (attempt in 1..maxAttempts) {
             currentCoroutineContext().ensureActive()
-            var keyEntry = apiKeyPool.acquireKey(excludedIds = triedInvalidOrFailed)
+            val activeModel = modelChain[modelIdx]
+
+            var keyEntry = apiKeyPool.acquireKey(
+                excludedIds = triedKeysInRound,
+                mode = cfg.keySelectionMode
+            )
+
             if (keyEntry == null) {
-                val waitMs = apiKeyPool.earliestCooldownRemainingMs()
-                if (waitMs in 1L..15_000L) {
-                    val waitSec = ((waitMs + 999L) / 1000L)
-                    onLog("همه کلیدها در خنک‌سازی هستند؛ انتظار ${waitSec}s تا آزاد شدن کلید بعدی...")
-                    delay(waitMs + 250L)
-                    triedInvalidOrFailed.clear()
-                    keyEntry = apiKeyPool.acquireKey()
+                // If all keys were tried on current model and model switching is allowed, step to next valid model
+                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size && triedKeysInRound.isNotEmpty()) {
+                    modelIdx++
+                    triedKeysInRound.clear()
+                    val nextModel = modelChain[modelIdx]
+                    onLog("سوییچ به مدل جایگزین معتبر: $nextModel")
+                    keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
+                } else {
+                    val waitMs = apiKeyPool.earliestCooldownRemainingMs()
+                    if (waitMs in 1L..15_000L) {
+                        val waitSec = ((waitMs + 999L) / 1000L)
+                        onLog("همه کلیدها در خنک‌سازی هستند؛ انتظار ${waitSec}s...")
+                        delay(waitMs + 250L)
+                        triedKeysInRound.clear()
+                        keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
+                    }
                 }
             }
 
             if (keyEntry == null) {
                 val summary = apiKeyPool.currentSummary()
-                val msg = "هیچ کلید آماده در استخر وجود ندارد (کل: ${summary.totalCount}، خنک‌سازی: ${summary.cooldownCount}، نامعتبر: ${summary.invalidCount})."
-                throw IllegalStateException(lastException?.message ?: msg, lastException)
+                if (summary.invalidCount >= summary.enabledCount && summary.enabledCount > 0) {
+                    throw IllegalStateException("همه کلیدهای فعال نامعتبر هستند (۴۰۱/۴۰۳). لطفاً کلیدهای تنظیمات را بررسی کنید.")
+                }
+                val cdMs = apiKeyPool.earliestCooldownRemainingMs().coerceIn(5_000L, 35_000L)
+                throw RecoverableAnalysisException(
+                    userMessage = "همه کلیدها موقتاً در خنک‌سازی یا محدودیت هستند؛ ادامه خودکار پس از ${cdMs / 1000} ثانیه.",
+                    suggestedDelayMs = cdMs,
+                    cause = lastException
+                )
             }
 
+            val modelForCall = modelChain[modelIdx]
             try {
-                val result = block(keyEntry.apiKey, modelName)
+                val result = block(keyEntry.apiKey, modelForCall, cfg.requestTimeoutMs)
                 apiKeyPool.markSuccess(keyEntry.id)
                 return result
             } catch (e: CancellationException) {
@@ -223,154 +251,236 @@ class ScientificAiEngine(
                 lastException = e
                 when (e.statusCode) {
                     429 -> {
-                        val cdMs = (e.retryAfterMs ?: 45_000L).coerceIn(15_000L, 120_000L)
+                        val cdMs = (e.retryAfterMs ?: 40_000L).coerceIn(12_000L, 120_000L)
                         apiKeyPool.markCooldown(keyEntry.id, cdMs, e.message)
-                        triedInvalidOrFailed += keyEntry.id
-                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}) محدودیت نرخ 429 گرفت ← خنک‌سازی ${cdMs / 1000}s و چرخش به کلید بعدی")
+                        triedKeysInRound += keyEntry.id
+                        onLog("اولویت ${keyEntry.priority} (${keyEntry.label}): محدودیت 429 ← خنک‌سازی ${cdMs / 1000}s و سوییچ به کلید بعدی")
                     }
                     401, 403 -> {
                         apiKeyPool.markInvalid(keyEntry.id, e.message)
-                        triedInvalidOrFailed += keyEntry.id
-                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}) نامعتبر یا غیرمجاز بود (${e.statusCode}) ← علامت‌گذاری و جابه‌جایی به کلید بعدی")
+                        triedKeysInRound += keyEntry.id
+                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}): نامعتبر (${e.statusCode}) ← جابه‌جایی به کلید بعدی")
                     }
                     404 -> {
-                        if (modelName != REST_FALLBACK_MODEL) {
-                            modelName = REST_FALLBACK_MODEL
-                            onLog("سوییچ به مدل جایگزین $modelName برای ${keyEntry.label}")
+                        if (modelIdx + 1 < modelChain.size) {
+                            modelIdx++
+                            onLog("مدل $modelForCall در دسترس نیست (404) ← سوییچ به مدل معتبر ${modelChain[modelIdx]}")
                         } else {
-                            triedInvalidOrFailed += keyEntry.id
+                            triedKeysInRound += keyEntry.id
                         }
                     }
-                    503, 504 -> {
+                    500, 502, 503, 504 -> {
                         apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.message)
-                        triedInvalidOrFailed += keyEntry.id
-                        onLog("${keyEntry.label} خطای موقت سرور (${e.statusCode}) داشت ← انتقال به کلید بعدی")
+                        triedKeysInRound += keyEntry.id
+                        if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
+                            modelIdx++
+                            onLog("خطای سرور ${e.statusCode} روی ${keyEntry.label} ← سوییچ کلید و مدل به ${modelChain[modelIdx]}")
+                        } else {
+                            onLog("خطای موقت سرور (${e.statusCode}) در ${keyEntry.label} ← رفتن به کلید بعدی")
+                        }
                         delay(500L * attempt.coerceAtMost(4))
                     }
                     else -> {
-                        triedInvalidOrFailed += keyEntry.id
+                        triedKeysInRound += keyEntry.id
                         onLog("خطا در ${keyEntry.label}: ${e.message}")
                     }
                 }
+            } catch (e: SocketTimeoutException) {
+                lastException = e
+                apiKeyPool.markCooldown(keyEntry.id, 18_000L, "Timeout (${cfg.requestTimeoutMs / 1000}s)")
+                triedKeysInRound += keyEntry.id
+                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
+                    modelIdx++
+                    onLog("Timeout در ${keyEntry.label} ← سوییچ کلید و مدل (${modelChain[modelIdx]})")
+                } else {
+                    onLog("Timeout در ${keyEntry.label} ← سوییچ خودکار به کلید بعدی")
+                }
+            } catch (e: UnknownHostException) {
+                lastException = e
+                throw RecoverableAnalysisException(
+                    userMessage = "اتصال اینترنت موقتاً قطع شد — سیستم به محض برقراری ارتباط از صفحه متوقف‌شده ادامه می‌دهد.",
+                    suggestedDelayMs = 8_000L,
+                    cause = e
+                )
+            } catch (e: IOException) {
+                lastException = e
+                apiKeyPool.markCooldown(keyEntry.id, 12_000L, e.localizedMessage ?: "Network I/O error")
+                triedKeysInRound += keyEntry.id
+                onLog("نوسان شبکه در ${keyEntry.label}: ${e.localizedMessage ?: "IOException"} ← تلاش با کلید بعدی")
+                delay(600L)
             } catch (e: Exception) {
                 lastException = e
-                triedInvalidOrFailed += keyEntry.id
-                onLog("خطای شبکه در ${keyEntry.label} (${keyEntry.maskedKey()}): ${e.localizedMessage ?: "Timeout"}")
+                triedKeysInRound += keyEntry.id
+                onLog("خطای غیرمنتظره در ${keyEntry.label}: ${e.localizedMessage ?: "Error"}")
                 delay(400L)
             }
         }
-        throw lastException ?: IllegalStateException("All API keys in pool failed to complete the request.")
+
+        throw RecoverableAnalysisException(
+            userMessage = lastException?.localizedMessage ?: "همه کلیدها موقتاً پاسخ ندادند؛ ادامه خودکار انجام می‌شود.",
+            suggestedDelayMs = 10_000L,
+            cause = lastException
+        )
     }
 
-    suspend fun analyzeDocuments(
+    suspend fun analyzeDocumentsWithCheckpoints(
+        projectId: String,
         docs: List<UploadedDocItem>,
         outputLanguage: DeckLanguage,
-        onProgress: (AnalysisProgressUpdate) -> Unit = {}
+        checkpointStore: AnalysisCheckpointStore,
+        onProgress: (AnalysisProgressUpdate) -> Unit = {},
+        onPartialOutline: suspend (ScientificOutline, completed: Int, total: Int) -> Unit = { _, _, _ -> }
     ): ScientificOutline = withContext(Dispatchers.IO) {
         val units = buildAnalysisUnits(docs, outputLanguage)
-        val poolSummary = apiKeyPool.currentSummary()
+        val cfg = apiKeyPool.executionConfig.value
         val usingPool = apiKeyPool.hasAnyEnabledKey()
 
         if (!usingPool && !isFirebaseReady(context)) {
-            error("هیچ کلید API فعالی در استخر تنظیم نشده است. لطفاً در صفحه تنظیمات (یا نوار بالای همین صفحه) حداقل یک کلید Gemini API وارد و فعال کنید.")
+            error("هیچ کلید API فعالی در استخر تنظیم نشده است. لطفاً در تنظیمات حداقل یک کلید Gemini API وارد و فعال کنید.")
         }
 
+        val signature = checkpointStore.computeSignature(docs, outputLanguage)
+        val existing = checkpointStore.load(projectId, signature)
+        val completedMap = existing?.completedUnits?.toMutableMap() ?: linkedMapOf()
+        val checkpointMutex = Mutex()
+        val fallbackTitle = docs.firstOrNull()?.name?.substringBeforeLast('.').orEmpty().ifBlank { "Academic Document" }
+
+        val pendingUnits = units.filter { it.index !in completedMap.keys }
+        val completedCounter = AtomicInteger(completedMap.size)
         val concurrency = if (usingPool) {
-            apiKeyPool.activeConcurrencyLimit().coerceIn(1, units.size.coerceAtLeast(1))
+            apiKeyPool.activeConcurrencyLimit().coerceIn(1, pendingUnits.size.coerceAtLeast(1))
         } else 1
+        val batchSize = cfg.batchSize.coerceIn(1, 6)
 
         onProgress(
             AnalysisProgressUpdate(
-                stage = if (units.size > 1) "بهینه‌سازی تصاویر و آماده‌سازی ${units.size} بخش موازی" else "در حال آماده‌سازی سند برای تحلیل علمی",
-                completedUnits = 0,
-                totalUnits = units.size,
-                logMessage = if (usingPool) {
-                    "شروع تحلیل با ${poolSummary.readyCount} کلید فعال و هم‌زمانی $concurrency کارگر (${units.size} بخش/صفحه)"
+                stage = if (completedMap.isNotEmpty()) {
+                    "ادامه خودکار از صفحه ${completedMap.size + 1} از ${units.size}"
                 } else {
-                    "شروع تحلیل تکی با مسیر پشتیبان Firebase"
+                    "آماده‌سازی ${units.size} بخش/صفحه (${cfg.primaryModel})"
+                },
+                completedUnits = completedMap.size,
+                totalUnits = units.size,
+                currentModel = cfg.primaryModel,
+                logMessage = if (completedMap.isNotEmpty()) {
+                    "بازیابی Checkpoint: ${completedMap.size} صفحه قبلی حفظ شد؛ پردازش ${pendingUnits.size} صفحه باقیمانده..."
+                } else {
+                    "شروع تحلیل با مدل ${cfg.primaryModel}، حالت ${cfg.keySelectionMode.titleFa} و هم‌زمانی ${concurrency}x"
                 }
             )
         )
 
-        val semaphore = Semaphore(concurrency)
-        val completedCounter = AtomicInteger(0)
+        if (pendingUnits.isNotEmpty()) {
+            val semaphore = Semaphore(concurrency)
+            val batches = pendingUnits.chunked(batchSize)
 
-        val partialResults: List<ScientificOutline> = coroutineScope {
-            units.map { unit ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        currentCoroutineContext().ensureActive()
-                        val inlineImages = mutableListOf<GeminiRestClient.InlineImage>()
-                        val fbBitmaps = mutableListOf<Bitmap>()
-
-                        try {
-                            if (unit.imagePath != null) {
-                                if (usingPool) {
-                                    val opt = documentProcessor.optimizeImageForUploadBytes(unit.imagePath, maxDim = 1024, maxBytes = 210_000)
-                                    if (opt != null) {
-                                        inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
-                                        val origKb = (opt.originalSizeBytes / 1024L).coerceAtLeast(1L)
-                                        val optKb = (opt.optimizedSizeBytes / 1024L).coerceAtLeast(1L)
-                                        onProgress(
-                                            AnalysisProgressUpdate(
-                                                stage = "در حال تحلیل موازی (${completedCounter.get()}/${units.size})",
-                                                completedUnits = completedCounter.get(),
-                                                totalUnits = units.size,
-                                                logMessage = "${unit.label}: بهینه‌سازی تصویر ($origKb KB ← $optKb KB) و ارسال..."
+            for ((bIdx, batch) in batches.withIndex()) {
+                currentCoroutineContext().ensureActive()
+                coroutineScope {
+                    batch.map { unit ->
+                        async(Dispatchers.IO) {
+                            semaphore.withPermit {
+                                currentCoroutineContext().ensureActive()
+                                val inlineImages = mutableListOf<GeminiRestClient.InlineImage>()
+                                val fbBitmaps = mutableListOf<Bitmap>()
+                                try {
+                                    if (unit.imagePath != null) {
+                                        if (usingPool) {
+                                            val opt = documentProcessor.optimizeImageForUploadBytes(
+                                                unit.imagePath,
+                                                maxDim = 1024,
+                                                maxBytes = 200_000
                                             )
-                                        )
+                                            if (opt != null) {
+                                                inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
+                                            }
+                                        } else {
+                                            documentProcessor.loadScaledBitmap(unit.imagePath, 960)?.let { fbBitmaps += it }
+                                        }
                                     }
-                                } else {
-                                    documentProcessor.loadScaledBitmap(unit.imagePath, 960)?.let { bmp ->
-                                        fbBitmaps += bmp
-                                    }
-                                }
-                            }
 
-                            val jsonStr = executeJsonWithPoolOrFirebase(
-                                promptText = unit.promptText,
-                                images = inlineImages,
-                                rawBitmapsForFirebase = fbBitmaps,
-                                restSchema = AiSchemasAndParsers.restOutlineSchema(),
-                                firebaseSchema = AiSchemasAndParsers.outlineSchema,
-                                onLog = { msg ->
                                     onProgress(
                                         AnalysisProgressUpdate(
-                                            stage = "پردازش ${unit.label}",
+                                            stage = "در حال پردازش ${unit.label}",
                                             completedUnits = completedCounter.get(),
                                             totalUnits = units.size,
-                                            logMessage = msg
+                                            currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                            currentPageLabel = unit.label
                                         )
                                     )
-                                }
-                            )
 
-                            val doneNow = completedCounter.incrementAndGet()
-                            onProgress(
-                                AnalysisProgressUpdate(
-                                    stage = "در حال دریافت نتایج (${doneNow}/${units.size})",
-                                    completedUnits = doneNow,
-                                    totalUnits = units.size,
-                                    logMessage = "تکمیل ${unit.label} ($doneNow از ${units.size})"
-                                )
-                            )
-                            AiSchemasAndParsers.parseOutlineJson(jsonStr)
-                        } finally {
-                            fbBitmaps.forEach { it.recycle() }
+                                    val jsonStr = executeJsonWithPoolOrFirebase(
+                                        promptText = unit.promptText,
+                                        images = inlineImages,
+                                        rawBitmapsForFirebase = fbBitmaps,
+                                        restSchema = AiSchemasAndParsers.restOutlineSchema(),
+                                        firebaseSchema = AiSchemasAndParsers.outlineSchema,
+                                        onLog = { msg ->
+                                            onProgress(
+                                                AnalysisProgressUpdate(
+                                                    stage = "پردازش ${unit.label}",
+                                                    completedUnits = completedCounter.get(),
+                                                    totalUnits = units.size,
+                                                    currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                                    currentPageLabel = unit.label,
+                                                    logMessage = msg
+                                                )
+                                            )
+                                        }
+                                    )
+
+                                    val parsedUnit = AiSchemasAndParsers.parseOutlineJson(jsonStr)
+                                    val (mergedSnapshot, doneNow) = checkpointMutex.withLock {
+                                        completedMap[unit.index] = parsedUnit
+                                        checkpointStore.save(
+                                            AnalysisCheckpointData(
+                                                projectId = projectId,
+                                                signature = signature,
+                                                totalUnits = units.size,
+                                                completedUnits = completedMap.toMap()
+                                            )
+                                        )
+                                        val orderedPartials = units.mapNotNull { completedMap[it.index] }
+                                        val merged = AiSchemasAndParsers.mergePartialOutlines(orderedPartials, fallbackTitle)
+                                        merged to completedMap.size
+                                    }
+                                    completedCounter.set(doneNow)
+                                    onPartialOutline(mergedSnapshot, doneNow, units.size)
+
+                                    onProgress(
+                                        AnalysisProgressUpdate(
+                                            stage = "تکمیل ${unit.label} ($doneNow از ${units.size})",
+                                            completedUnits = doneNow,
+                                            totalUnits = units.size,
+                                            currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                            currentPageLabel = unit.label,
+                                            logMessage = "صفحه/بخش ذخیره شد: ${unit.label} ($doneNow/${units.size})"
+                                        )
+                                    )
+                                } finally {
+                                    fbBitmaps.forEach { it.recycle() }
+                                }
+                            }
                         }
-                    }
+                    }.awaitAll()
                 }
-            }.awaitAll()
+
+                if (bIdx + 1 < batches.size && cfg.interBatchDelayMs > 0L) {
+                    delay(cfg.interBatchDelayMs)
+                }
+            }
         }
 
-        val fallbackTitle = docs.firstOrNull()?.name?.substringBeforeLast('.').orEmpty().ifBlank { "Academic Document" }
-        val merged = AiSchemasAndParsers.mergePartialOutlines(partialResults, fallbackTitle)
+        val orderedFinal = units.mapNotNull { completedMap[it.index] }
+        val merged = AiSchemasAndParsers.mergePartialOutlines(orderedFinal, fallbackTitle)
+        checkpointStore.clear(projectId)
         onProgress(
             AnalysisProgressUpdate(
                 stage = "تکمیل استخراج ساختار علمی",
                 completedUnits = units.size,
                 totalUnits = units.size,
-                logMessage = "تحلیل کامل شد: ${merged.sections.size} سرفصل و ${merged.terminology.size} اصطلاح تخصصی استخراج گردید."
+                currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                logMessage = "تحلیل کامل شد (${units.size} بخش، ${merged.sections.size} سرفصل، ${merged.terminology.size} اصطلاح)"
             )
         )
         merged
@@ -396,7 +506,7 @@ class ScientificAiEngine(
 
         docs.forEach { doc ->
             if (doc.pageImagePaths.isNotEmpty() && apiKeyPool.hasAnyEnabledKey()) {
-                val pages = doc.pageImagePaths.take(16)
+                val pages = doc.pageImagePaths.take(DocumentProcessor.MAX_PDF_RENDER_PAGES)
                 pages.forEachIndexed { pageIdx, imgPath ->
                     unitCounter++
                     val snippetHint = doc.pageSnippets.getOrNull(pageIdx).orEmpty()
@@ -411,14 +521,13 @@ class ScientificAiEngine(
                     }
                     pageUnits += AnalysisWorkUnit(
                         index = unitCounter,
-                        label = "${doc.name.take(18)} • ص ${pageIdx + 1}",
+                        label = "${doc.name.take(16)} • ص ${pageIdx + 1}",
                         promptText = prompt,
                         imagePath = imgPath
                     )
                 }
             } else {
-                // Text-only or single-request chunked path
-                val chunks = doc.extractedText.ifBlank { "Document ${doc.name}" }.chunked(9000).take(4)
+                val chunks = doc.extractedText.ifBlank { "Document ${doc.name}" }.chunked(7000).take(30)
                 chunks.forEachIndexed { cIdx, chunk ->
                     unitCounter++
                     val prompt = buildString {
@@ -429,7 +538,7 @@ class ScientificAiEngine(
                     }
                     pageUnits += AnalysisWorkUnit(
                         index = unitCounter,
-                        label = "${doc.name.take(18)} • بخش ${cIdx + 1}",
+                        label = "${doc.name.take(16)} • بخش ${cIdx + 1}",
                         promptText = prompt,
                         imagePath = if (cIdx == 0) doc.pageImagePaths.firstOrNull() else null
                     )
@@ -457,7 +566,7 @@ class ScientificAiEngine(
         val targetSlideHint = when {
             settings.slideCountMode.targetCount > 0 -> settings.slideCountMode.targetCount
             settings.customSlideCount > 0 -> settings.customSlideCount
-            else -> (activeSections.size + 4).coerceIn(6, 16)
+            else -> (activeSections.size + 4).coerceIn(6, 20)
         }
 
         val promptText = buildString {
@@ -480,7 +589,7 @@ class ScientificAiEngine(
                 appendLine("${idx + 1}. ${s.title} [p.${s.pageRef}] - Concepts: ${s.keyConcepts.joinToString(", ")} | Processes: ${s.processes.joinToString(" -> ")} | Tables/Eq: ${s.equationsOrTables.joinToString("; ")} | Visual: ${s.visualCue} | Uncertain: ${s.isUncertain} (${s.uncertaintyNote})")
             }
             appendLine("TERMINOLOGY:")
-            outline.terminology.take(25).forEach { t ->
+            outline.terminology.take(35).forEach { t ->
                 appendLine("- ${t.persian} | ${t.english} | ${t.latin}: ${t.definition}")
             }
             appendLine("SOURCE REFERENCES: ${outline.sourceReferences.joinToString("; ")}")
@@ -563,12 +672,12 @@ class ScientificAiEngine(
         }
 
         val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
-            executeViaKeyPool(onLog = {}) { apiKey, _ ->
+            executeViaKeyPool(onLog = {}) { apiKey, _, timeoutMs ->
                 try {
-                    restClient.generateImage(apiKey, REST_IMAGE_PRIMARY_MODEL, prompt)
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000))
                 } catch (e: GeminiHttpException) {
                     if (e.statusCode == 404) {
-                        restClient.generateImage(apiKey, REST_IMAGE_FALLBACK_MODEL, prompt)
+                        restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000))
                     } else throw e
                 }
             }
@@ -602,12 +711,12 @@ class ScientificAiEngine(
             val opt = documentProcessor.optimizeImageForUploadBytes(originalPath, maxDim = 1024, maxBytes = 250_000)
                 ?: error("Original source image could not be loaded.")
             val inline = GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
-            executeViaKeyPool(onLog = {}) { apiKey, _ ->
+            executeViaKeyPool(onLog = {}) { apiKey, _, timeoutMs ->
                 try {
-                    restClient.generateImage(apiKey, REST_IMAGE_PRIMARY_MODEL, prompt, inline)
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000))
                 } catch (e: GeminiHttpException) {
                     if (e.statusCode == 404) {
-                        restClient.generateImage(apiKey, REST_IMAGE_FALLBACK_MODEL, prompt, inline)
+                        restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000))
                     } else throw e
                 }
             }

@@ -2,11 +2,29 @@ package com.example
 
 import android.app.Application
 import android.util.Log
+import com.example.ai.AnalysisCheckpointStore
+import com.example.ai.GeminiRestClient
+import com.example.ai.ScientificAiEngine
+import com.example.data.HiradiaDatabase
+import com.example.data.HiradiaRepository
+import com.example.processing.DocumentProcessor
+import com.example.security.ApiKeyPoolManager
+import com.example.service.AnalysisCoordinator
 import com.google.firebase.FirebaseApp
 
 private const val TAG = "HiradiaApplication"
 
 class HiradiaApplication : Application() {
+
+    val database by lazy { HiradiaDatabase.getInstance(this) }
+    val repository by lazy { HiradiaRepository(this, database.hiradiaDao()) }
+    val documentProcessor by lazy { DocumentProcessor(this) }
+    val apiKeyPool by lazy { ApiKeyPoolManager(this) }
+    val restClient by lazy { GeminiRestClient() }
+    val checkpointStore by lazy { AnalysisCheckpointStore(this) }
+    val aiEngine by lazy { ScientificAiEngine(this, documentProcessor, apiKeyPool, restClient) }
+    val analysisCoordinator by lazy { AnalysisCoordinator() }
+
     override fun onCreate() {
         super.onCreate()
         try {

@@ -30,9 +30,9 @@ class DocumentProcessor(private val context: Context) {
 
     companion object {
         const val MAX_FILE_SIZE_BYTES = 25L * 1024L * 1024L
-        private const val MAX_PDF_RENDER_PAGES = 16
-        private const val TARGET_RENDER_WIDTH_PX = 1080
-        private const val MAX_EMBEDDED_IMAGES = 12
+        const val MAX_PDF_RENDER_PAGES = 70
+        private const val TARGET_RENDER_WIDTH_PX = 1024
+        private const val MAX_EMBEDDED_IMAGES = 30
     }
 
     data class OptimizedImagePayload(
@@ -144,7 +144,7 @@ class DocumentProcessor(private val context: Context) {
 
                                 val outFile = File(imageDir(), "pdf_p${pageIndex + 1}_${UUID.randomUUID().toString().take(6)}.jpg")
                                 FileOutputStream(outFile).use { fos ->
-                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 78, fos)
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 76, fos)
                                 }
                                 pageImagePaths += outFile.absolutePath
                                 snippets += "Page ${pageIndex + 1} (${page.width}x${page.height} pt)"
@@ -208,7 +208,7 @@ class DocumentProcessor(private val context: Context) {
                         onProgress("Parsing DOCX text & tables...")
                         val extracted = parseDocxXml(zip)
                         textBuilder.append(extracted)
-                        extracted.chunked(700).take(12).forEachIndexed { idx, chunk ->
+                        extracted.chunked(700).take(70).forEachIndexed { idx, chunk ->
                             snippets += "Section ${idx + 1}: ${chunk.take(140)}..."
                         }
                     } else if (entryName.startsWith("word/media/") &&
@@ -284,7 +284,7 @@ class DocumentProcessor(private val context: Context) {
             }
         }.trim()
 
-        val snippets = slideTexts.entries.take(12).map { (num, body) ->
+        val snippets = slideTexts.entries.take(70).map { (num, body) ->
             "Slide $num: ${body.replace('\n', ' ').take(140)}"
         }
 
