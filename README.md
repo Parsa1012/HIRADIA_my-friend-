@@ -52,4 +52,4 @@
    ```bash
    ./gradlew :app:testDebugUnitTest
    ```
-5. Release signing uses environment variables (`KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD`) in GitHub Actions Secrets — never commit `.jks` or `.keystore` files.
+5. GitHub Actions automatically builds an installable debug APK (`hiradia-android-apk`) with zero signing secrets required. For Play Store release builds, configure your own keystore locally or via CI signing variables without committing `.jks` or `.keystore` files.
