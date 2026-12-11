@@ -126,6 +126,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val exportHistory by viewModel.exportHistory.collectAsStateWithLifecycle()
     val selectedSlideIndex by viewModel.selectedSlideIndex.collectAsStateWithLifecycle()
     val taskState by viewModel.taskState.collectAsStateWithLifecycle()
+    val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
+    val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
 
@@ -323,10 +325,13 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                 UploadAndOutlineScreen(
                                     project = currentProject,
                                     documentProcessor = viewModel.documentProcessor,
+                                    uiLanguage = uiLanguage,
+                                    analysisStatus = analysisStatus,
                                     onProjectTitleChange = { viewModel.updateProjectTitle(it) },
                                     onPickFiles = launchDocumentPicker,
                                     onRemoveDoc = { viewModel.removeDocument(it) },
                                     onAnalyzeDocuments = { viewModel.analyzeDocuments() },
+                                    onOpenApiKeysSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
                                     onUpdateSection = { viewModel.updateOutlineSection(it) },
                                     onAddSection = { viewModel.addOutlineSection() },
                                     onRemoveSection = { viewModel.removeOutlineSection(it) },
@@ -342,9 +347,16 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     settings = currentProject.settings,
                                     uiLanguage = uiLanguage,
                                     darkMode = darkMode,
+                                    apiKeys = apiKeys,
                                     onUpdateSettings = { viewModel.updateSettings(it) },
                                     onToggleUiLanguage = { viewModel.toggleUiLanguage() },
-                                    onToggleDarkMode = { viewModel.setDarkMode(it) }
+                                    onToggleDarkMode = { viewModel.setDarkMode(it) },
+                                    onAddApiKeys = { raw, label -> viewModel.addApiKeys(raw, label) },
+                                    onUpdateApiKey = { id, lbl, key -> viewModel.updateApiKey(id, lbl, key) },
+                                    onToggleApiKey = { id, en -> viewModel.toggleApiKey(id, en) },
+                                    onRemoveApiKey = { viewModel.removeApiKey(it) },
+                                    onTestApiKey = { viewModel.testApiKey(it) },
+                                    onClearCooldowns = { viewModel.clearKeyCooldowns() }
                                 )
                             }
                             composable(HiradiaRoutes.STUDIO) {

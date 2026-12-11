@@ -1,0 +1,531 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.HourglassTop
+import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import com.example.localization.LocalAppStrings
+import com.example.localization.UiLanguage
+import com.example.security.ApiKeyEntry
+import com.example.security.ApiKeyStatus
+import com.example.ui.state.AnalysisLiveStatus
+import com.example.ui.theme.ScientificError
+import com.example.ui.theme.ScientificErrorBg
+import com.example.ui.theme.ScientificSuccess
+import com.example.ui.theme.ScientificWarning
+import com.example.ui.theme.ScientificWarningBg
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ApiKeyPoolSection(
+    apiKeys: List<ApiKeyEntry>,
+    uiLanguage: UiLanguage,
+    onAddKeys: (rawInput: String, label: String) -> Unit,
+    onUpdateKey: (id: String, label: String, key: String) -> Unit,
+    onToggleKey: (id: String, enabled: Boolean) -> Unit,
+    onRemoveKey: (id: String) -> Unit,
+    onTestKey: (id: String) -> Unit,
+    onClearCooldowns: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+    var newKeyInput by remember { mutableStateOf("") }
+    var newLabelInput by remember { mutableStateOf("") }
+    var editingEntry by remember { mutableStateOf<ApiKeyEntry?>(null) }
+
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    val hasCoolingKeys = apiKeys.any { it.isEnabled && it.cooldownUntilMs > nowMs }
+    LaunchedEffect(hasCoolingKeys, apiKeys) {
+        nowMs = System.currentTimeMillis()
+        while (apiKeys.any { it.isEnabled && it.cooldownUntilMs > nowMs }) {
+            delay(1000L)
+            nowMs = System.currentTimeMillis()
+        }
+    }
+
+    val readyCount = apiKeys.count { it.isAvailableAt(nowMs) }
+    val cooldownCount = apiKeys.count { it.isEnabled && it.cooldownUntilMs > nowMs }
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(strings.apiKeyPoolTitle, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                }
+                if (cooldownCount > 0) {
+                    TextButton(onClick = onClearCooldowns) {
+                        Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(strings.clearCooldownsAction)
+                    }
+                }
+            }
+
+            Text(
+                text = strings.apiKeyPoolSubtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StatusPill(
+                    text = if (isFa) "کلید آماده: $readyCount از ${apiKeys.size}" else "Ready: $readyCount / ${apiKeys.size}",
+                    highlight = readyCount > 0
+                )
+                if (cooldownCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "در خنک‌سازی: $cooldownCount" else "Cooldown: $cooldownCount",
+                        warning = true
+                    )
+                }
+                StatusPill(
+                    text = if (isFa) "هم‌زمانی مجاز: ${readyCount.coerceIn(1, 4)}x" else "Parallelism: ${readyCount.coerceIn(1, 4)}x",
+                    highlight = readyCount > 1
+                )
+            }
+
+            OutlinedTextField(
+                value = newLabelInput,
+                onValueChange = { newLabelInput = it },
+                label = { Text(if (isFa) "برچسب اختیاری (مثلاً کلید اول)" else "Optional label (e.g. Key #1)") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("api_key_label_input")
+            )
+
+            OutlinedTextField(
+                value = newKeyInput,
+                onValueChange = { newKeyInput = it },
+                label = { Text(if (isFa) "کلید(های) Gemini API — می‌توانید چند کلید را خط‌به‌خط وارد کنید" else "Gemini API Key(s) — paste one or multiple lines") },
+                minLines = 2,
+                maxLines = 4,
+                modifier = Modifier.fillMaxWidth().testTag("api_key_value_input")
+            )
+
+            Button(
+                onClick = {
+                    if (newKeyInput.isNotBlank()) {
+                        onAddKeys(newKeyInput, newLabelInput)
+                        newKeyInput = ""
+                        newLabelInput = ""
+                    }
+                },
+                enabled = newKeyInput.trim().length >= 16,
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("add_api_keys_button")
+            ) {
+                Icon(Icons.Rounded.Add, contentDescription = null)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(strings.addApiKeysAction)
+            }
+
+            if (apiKeys.isEmpty()) {
+                Surface(
+                    color = ScientificWarningBg,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isFa) {
+                            "هنوز کلید API اضافه نشده است. برای تحلیل سریع و مستقل PDFهای چندصفحه‌ای، یک یا چند کلید Gemini API وارد کنید."
+                        } else {
+                            "No API keys saved yet. Add 1 or more Gemini API keys for fast parallel PDF analysis."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScientificWarning,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    apiKeys.forEach { entry ->
+                        ApiKeyItemCard(
+                            entry = entry,
+                            nowMs = nowMs,
+                            isFa = isFa,
+                            testButtonLabel = strings.testKeyAction,
+                            onToggle = { onToggleKey(entry.id, it) },
+                            onTest = { onTestKey(entry.id) },
+                            onEdit = { editingEntry = entry },
+                            onDelete = { onRemoveKey(entry.id) }
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    editingEntry?.let { entry ->
+        var editLabel by remember(entry.id) { mutableStateOf(entry.label) }
+        var editSecret by remember(entry.id) { mutableStateOf(entry.apiKey) }
+        var revealSecret by remember(entry.id) { mutableStateOf(false) }
+
+        Dialog(onDismissRequest = { editingEntry = null }) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surface,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(if (isFa) "ویرایش کلید API" else "Edit API Key", style = MaterialTheme.typography.titleMedium)
+                    OutlinedTextField(
+                        value = editLabel,
+                        onValueChange = { editLabel = it },
+                        label = { Text(if (isFa) "نام کلید" else "Label") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = editSecret,
+                        onValueChange = { editSecret = it },
+                        label = { Text("API Key") },
+                        singleLine = true,
+                        visualTransformation = if (revealSecret) VisualTransformation.None else PasswordVisualTransformation(),
+                        trailingIcon = {
+                            IconButton(onClick = { revealSecret = !revealSecret }) {
+                                Icon(
+                                    if (revealSecret) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                                    contentDescription = null
+                                )
+                            }
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
+                        TextButton(onClick = { editingEntry = null }) {
+                            Text(strings.closeLabel)
+                        }
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Button(
+                            onClick = {
+                                onUpdateKey(entry.id, editLabel, editSecret)
+                                editingEntry = null
+                            },
+                            enabled = editSecret.trim().length >= 16
+                        ) {
+                            Text(strings.saveLabel)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ApiKeyItemCard(
+    entry: ApiKeyEntry,
+    nowMs: Long,
+    isFa: Boolean,
+    testButtonLabel: String,
+    onToggle: (Boolean) -> Unit,
+    onTest: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val cooldownSec = entry.remainingCooldownSec(nowMs)
+    val effectiveStatus = when {
+        !entry.isEnabled -> ApiKeyStatus.READY
+        entry.status == ApiKeyStatus.TESTING -> ApiKeyStatus.TESTING
+        entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
+        cooldownSec > 0 -> ApiKeyStatus.COOLDOWN
+        else -> entry.status
+    }
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+    ) {
+        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = entry.label,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = entry.maskedKey(),
+                        style = MaterialTheme.typography.bodySmall,
+                        fontFamily = FontFamily.Monospace,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Switch(
+                    checked = entry.isEnabled,
+                    onCheckedChange = onToggle
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                val (badgeText, badgeColor) = when {
+                    !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
+                    effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
+                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر" else "Invalid") to ScientificError
+                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "خنک‌سازی ${cooldownSec}s" else "Cooldown ${cooldownSec}s") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش" else "Active") to ScientificSuccess
+                    else -> (if (isFa) "آماده (${entry.successCount} موفق)" else "Ready (${entry.successCount} ok)") to ScientificSuccess
+                }
+
+                Text(
+                    text = badgeText,
+                    style = MaterialTheme.typography.labelMedium,
+                    color = badgeColor,
+                    fontWeight = FontWeight.SemiBold
+                )
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (effectiveStatus == ApiKeyStatus.TESTING) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                    } else {
+                        OutlinedButton(
+                            onClick = onTest,
+                            modifier = Modifier.heightIn(min = 38.dp)
+                        ) {
+                            Text(testButtonLabel, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.Edit, contentDescription = "Edit key", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete key", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                    }
+                }
+            }
+
+            if (!entry.lastError.isNullOrBlank()) {
+                Text(
+                    text = entry.lastError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (effectiveStatus == ApiKeyStatus.INVALID) ScientificError else ScientificWarning,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun LiveAnalysisStatusCard(
+    status: AnalysisLiveStatus,
+    uiLanguage: UiLanguage,
+    onManageKeysClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(
+                        imageVector = if (status.isRunning) Icons.Rounded.Speed else Icons.Rounded.Bolt,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = strings.liveStatusTitle,
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+                FilledTonalButton(
+                    onClick = onManageKeysClick,
+                    modifier = Modifier.heightIn(min = 38.dp).testTag("manage_api_keys_shortcut")
+                ) {
+                    Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = if (isFa) "${status.activeKeysCount} کلید فعال" else "${status.activeKeysCount} Active",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StatusPill(
+                    text = if (isFa) "فعال: ${status.activeKeysCount}" else "Active: ${status.activeKeysCount}",
+                    highlight = status.activeKeysCount > 0
+                )
+                if (status.coolingKeysCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "خنک‌سازی: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
+                        warning = true
+                    )
+                }
+                if (status.totalUnits > 0) {
+                    StatusPill(
+                        text = "${status.completedUnits}/${status.totalUnits}",
+                        highlight = status.completedUnits == status.totalUnits
+                    )
+                }
+            }
+
+            if (status.stage.isNotBlank()) {
+                Text(
+                    text = status.stage,
+                    style = MaterialTheme.typography.bodySmall,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            if (status.isRunning && status.totalUnits > 0) {
+                LinearProgressIndicator(
+                    progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.05f, 1f) },
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+
+            if (!status.lastError.isNullOrBlank()) {
+                Surface(
+                    color = ScientificErrorBg,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(modifier = Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ScientificError, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(status.lastError, style = MaterialTheme.typography.bodySmall, color = ScientificError)
+                    }
+                }
+            }
+
+            if (status.logs.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f), RoundedCornerShape(10.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    status.logs.take(6).forEach { logLine ->
+                        Text(
+                            text = logLine,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatusPill(
+    text: String,
+    highlight: Boolean = false,
+    warning: Boolean = false
+) {
+    val bg = when {
+        warning -> ScientificWarningBg
+        highlight -> ScientificSuccess.copy(alpha = 0.14f)
+        else -> MaterialTheme.colorScheme.surfaceVariant
+    }
+    val fg = when {
+        warning -> ScientificWarning
+        highlight -> ScientificSuccess
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+    Surface(color = bg, shape = RoundedCornerShape(20.dp)) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelMedium,
+            color = fg,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+        )
+    }
+}

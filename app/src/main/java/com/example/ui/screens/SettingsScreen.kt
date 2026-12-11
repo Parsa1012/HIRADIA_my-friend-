@@ -45,6 +45,8 @@ import com.example.model.PresentationStyle
 import com.example.model.ProjectSettings
 import com.example.model.SlideCountMode
 import com.example.model.WritingStyle
+import com.example.security.ApiKeyEntry
+import com.example.ui.components.ApiKeyPoolSection
 import com.example.ui.components.parseHexColor
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -53,9 +55,16 @@ fun SettingsScreen(
     settings: ProjectSettings,
     uiLanguage: UiLanguage,
     darkMode: Boolean,
+    apiKeys: List<ApiKeyEntry>,
     onUpdateSettings: (ProjectSettings) -> Unit,
     onToggleUiLanguage: () -> Unit,
-    onToggleDarkMode: (Boolean) -> Unit
+    onToggleDarkMode: (Boolean) -> Unit,
+    onAddApiKeys: (String, String) -> Unit,
+    onUpdateApiKey: (String, String, String) -> Unit,
+    onToggleApiKey: (String, Boolean) -> Unit,
+    onRemoveApiKey: (String) -> Unit,
+    onTestApiKey: (String) -> Unit,
+    onClearCooldowns: () -> Unit
 ) {
     val strings = LocalAppStrings.current
     val isFa = uiLanguage == UiLanguage.FA
@@ -98,6 +107,20 @@ fun SettingsScreen(
                         }
                     }
                 }
+            }
+
+            // Multi-API Key Pool Manager (Primary Independent Analysis Engine)
+            item {
+                ApiKeyPoolSection(
+                    apiKeys = apiKeys,
+                    uiLanguage = uiLanguage,
+                    onAddKeys = onAddApiKeys,
+                    onUpdateKey = onUpdateApiKey,
+                    onToggleKey = onToggleApiKey,
+                    onRemoveKey = onRemoveApiKey,
+                    onTestKey = onTestApiKey,
+                    onClearCooldowns = onClearCooldowns
+                )
             }
 
             // Output Format & Content Depth

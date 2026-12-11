@@ -5,6 +5,7 @@ import android.net.Uri
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.ai.GeminiRestClient
 import com.example.ai.ScientificAiEngine
 import com.example.data.HiradiaDatabase
 import com.example.data.HiradiaRepository
@@ -20,6 +21,8 @@ import com.example.model.ScientificOutline
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import com.example.processing.DocumentProcessor
+import com.example.security.ApiKeyEntry
+import com.example.security.ApiKeyPoolManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
@@ -28,8 +31,12 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import java.util.UUID
 
 private const val TAG = "HiradiaViewModel"
@@ -41,6 +48,17 @@ sealed interface TaskUiState {
     data class Error(val message: String) : TaskUiState
 }
 
+data class AnalysisLiveStatus(
+    val isRunning: Boolean = false,
+    val stage: String = "",
+    val completedUnits: Int = 0,
+    val totalUnits: Int = 0,
+    val activeKeysCount: Int = 0,
+    val coolingKeysCount: Int = 0,
+    val lastError: String? = null,
+    val logs: List<String> = emptyList()
+)
+
 class HiradiaViewModel @JvmOverloads constructor(
     application: Application
 ) : AndroidViewModel(application) {
@@ -48,7 +66,9 @@ class HiradiaViewModel @JvmOverloads constructor(
     private val db = HiradiaDatabase.getInstance(application)
     private val repository = HiradiaRepository(application, db.hiradiaDao())
     val documentProcessor = DocumentProcessor(application)
-    private val aiEngine = ScientificAiEngine(application, documentProcessor)
+    val apiKeyPool = ApiKeyPoolManager(application)
+    private val restClient = GeminiRestClient()
+    private val aiEngine = ScientificAiEngine(application, documentProcessor, apiKeyPool, restClient)
     private val pptxExporter = PptxExporter(application)
     private val pdfExporter = PdfExporter(application)
 
@@ -64,6 +84,8 @@ class HiradiaViewModel @JvmOverloads constructor(
     val exportHistory: StateFlow<List<ExportRecord>> = repository.exportHistory
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val apiKeys: StateFlow<List<ApiKeyEntry>> = apiKeyPool.keys
+
     private val _currentProject = MutableStateFlow(HiradiaProject())
     val currentProject: StateFlow<HiradiaProject> = _currentProject.asStateFlow()
 
@@ -72,6 +94,9 @@ class HiradiaViewModel @JvmOverloads constructor(
 
     private val _taskState = MutableStateFlow<TaskUiState>(TaskUiState.Idle)
     val taskState: StateFlow<TaskUiState> = _taskState.asStateFlow()
+
+    private val _analysisStatus = MutableStateFlow(AnalysisLiveStatus())
+    val analysisStatus: StateFlow<AnalysisLiveStatus> = _analysisStatus.asStateFlow()
 
     private val undoStack = ArrayDeque<List<SlideItem>>()
     private val redoStack = ArrayDeque<List<SlideItem>>()
@@ -83,6 +108,102 @@ class HiradiaViewModel @JvmOverloads constructor(
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
 
     private var activeJob: Job? = null
+    private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    init {
+        refreshPoolCountsInStatus()
+    }
+
+    private fun refreshPoolCountsInStatus() {
+        val summary = apiKeyPool.currentSummary()
+        _analysisStatus.update {
+            it.copy(
+                activeKeysCount = summary.readyCount,
+                coolingKeysCount = summary.cooldownCount
+            )
+        }
+    }
+
+    private fun appendLiveLog(message: String) {
+        val stamp = timeFmt.format(Date())
+        val line = "[$stamp] $message"
+        val summary = apiKeyPool.currentSummary()
+        _analysisStatus.update { cur ->
+            cur.copy(
+                activeKeysCount = summary.readyCount,
+                coolingKeysCount = summary.cooldownCount,
+                logs = (listOf(line) + cur.logs).take(14)
+            )
+        }
+    }
+
+    fun addApiKeys(rawInput: String, customLabel: String = "") {
+        viewModelScope.launch {
+            val count = apiKeyPool.addKeys(rawInput, customLabel)
+            refreshPoolCountsInStatus()
+            if (count > 0) {
+                appendLiveLog("افزودن $count کلید API جدید به استخر")
+                _taskState.value = TaskUiState.Success(
+                    if (uiLanguage.value == UiLanguage.FA) "$count کلید API با امنیت ذخیره شد." else "Saved $count API key(s) securely."
+                )
+            } else {
+                _taskState.value = TaskUiState.Error(
+                    if (uiLanguage.value == UiLanguage.FA) "کلید معتبری یافت نشد (حداقل ۱۶ کاراکتر)." else "No valid new API key found (min 16 chars)."
+                )
+            }
+        }
+    }
+
+    fun updateApiKey(id: String, newLabel: String, newKey: String) {
+        viewModelScope.launch {
+            if (apiKeyPool.updateKey(id, newLabel, newKey)) {
+                refreshPoolCountsInStatus()
+                appendLiveLog("به‌روزرسانی تنظیمات کلید API")
+            }
+        }
+    }
+
+    fun toggleApiKey(id: String, enabled: Boolean) {
+        viewModelScope.launch {
+            apiKeyPool.toggleKey(id, enabled)
+            refreshPoolCountsInStatus()
+        }
+    }
+
+    fun removeApiKey(id: String) {
+        viewModelScope.launch {
+            apiKeyPool.removeKey(id)
+            refreshPoolCountsInStatus()
+        }
+    }
+
+    fun clearKeyCooldowns() {
+        viewModelScope.launch {
+            apiKeyPool.clearAllCooldowns()
+            refreshPoolCountsInStatus()
+            appendLiveLog("وضعیت خنک‌سازی کلیدها بازنشانی شد.")
+        }
+    }
+
+    fun testApiKey(id: String) {
+        val target = apiKeys.value.firstOrNull { it.id == id } ?: return
+        viewModelScope.launch {
+            apiKeyPool.setKeyTesting(id)
+            val result = restClient.validateApiKey(target.apiKey)
+            result.onSuccess { msg ->
+                apiKeyPool.recordTestResult(id, true, msg)
+                refreshPoolCountsInStatus()
+                appendLiveLog("تست ${target.label} (${target.maskedKey()}) موفق بود: $msg")
+                _taskState.value = TaskUiState.Success("${target.label}: $msg")
+            }.onFailure { err ->
+                val reason = err.localizedMessage ?: "Test failed"
+                apiKeyPool.recordTestResult(id, false, reason)
+                refreshPoolCountsInStatus()
+                appendLiveLog("تست ${target.label} (${target.maskedKey()}) ناموفق: $reason")
+                _taskState.value = TaskUiState.Error("${target.label}: $reason")
+            }
+        }
+    }
 
     fun setUiLanguage(language: UiLanguage) {
         viewModelScope.launch { repository.setUiLanguage(language) }
@@ -104,6 +225,14 @@ class HiradiaViewModel @JvmOverloads constructor(
     fun cancelActiveTask() {
         activeJob?.cancel()
         activeJob = null
+        _analysisStatus.update {
+            it.copy(
+                isRunning = false,
+                stage = if (uiLanguage.value == UiLanguage.FA) "لغو شد (آماده تحلیل مجدد)" else "Cancelled (ready to retry)",
+                lastError = null
+            )
+        }
+        appendLiveLog("عملیات توسط کاربر لغو شد — دکمه تحلیل آماده استفاده است.")
         _taskState.value = TaskUiState.Idle
     }
 
@@ -165,6 +294,7 @@ class HiradiaViewModel @JvmOverloads constructor(
                     val firstTitle = added.first().name.substringBeforeLast('.')
                     val nextTitle = if (proj.documents.isEmpty() && firstTitle.isNotBlank()) firstTitle else proj.title
                     updateAndPersist(proj.copy(title = nextTitle, documents = proj.documents + added))
+                    appendLiveLog("بارگذاری ${added.size} فایل (${added.sumOf { it.pageCount }} صفحه)")
                 }
 
                 if (errors.isNotEmpty()) {
@@ -190,25 +320,89 @@ class HiradiaViewModel @JvmOverloads constructor(
     fun analyzeDocuments() {
         val proj = _currentProject.value
         if (proj.documents.isEmpty()) {
-            _taskState.value = TaskUiState.Error("Upload at least one PDF, DOCX, PPTX, or image first.")
+            val msg = if (uiLanguage.value == UiLanguage.FA) {
+                "ابتدا حداقل یک فایل PDF، DOCX، PPTX یا تصویر بارگذاری کنید."
+            } else "Upload at least one PDF, DOCX, PPTX, or image first."
+            _analysisStatus.update { it.copy(isRunning = false, lastError = msg) }
+            _taskState.value = TaskUiState.Error(msg)
             return
         }
+
         activeJob?.cancel()
         activeJob = viewModelScope.launch {
-            _taskState.value = TaskUiState.Running("Analyzing scientific structure with Gemini...", 0.35f)
+            val summary = apiKeyPool.currentSummary()
+            _analysisStatus.value = AnalysisLiveStatus(
+                isRunning = true,
+                stage = if (uiLanguage.value == UiLanguage.FA) "شروع تحلیل ساختار علمی..." else "Starting scientific analysis...",
+                completedUnits = 0,
+                totalUnits = proj.documents.sumOf { it.pageImagePaths.size.coerceAtLeast(1) },
+                activeKeysCount = summary.readyCount,
+                coolingKeysCount = summary.cooldownCount,
+                lastError = null,
+                logs = _analysisStatus.value.logs
+            )
+            _taskState.value = TaskUiState.Running(
+                if (uiLanguage.value == UiLanguage.FA) "در حال تحلیل علمی با استخر کلیدها..." else "Analyzing documents...",
+                0.08f
+            )
+
             try {
-                val outline = aiEngine.analyzeDocuments(proj.documents, proj.settings.deckLanguage)
+                val outline = aiEngine.analyzeDocuments(proj.documents, proj.settings.deckLanguage) { update ->
+                    val poolNow = apiKeyPool.currentSummary()
+                    val progressFrac = if (update.totalUnits > 0) {
+                        (update.completedUnits.toFloat() / update.totalUnits.toFloat()).coerceIn(0.05f, 0.98f)
+                    } else 0.35f
+                    _taskState.value = TaskUiState.Running(
+                        "${update.stage} (${update.completedUnits}/${update.totalUnits})",
+                        progressFrac
+                    )
+                    _analysisStatus.update { cur ->
+                        val nextLogs = if (!update.logMessage.isNullOrBlank()) {
+                            val stamp = timeFmt.format(Date())
+                            (listOf("[$stamp] ${update.logMessage}") + cur.logs).take(14)
+                        } else cur.logs
+                        cur.copy(
+                            isRunning = true,
+                            stage = update.stage,
+                            completedUnits = update.completedUnits,
+                            totalUnits = update.totalUnits,
+                            activeKeysCount = poolNow.readyCount,
+                            coolingKeysCount = poolNow.cooldownCount,
+                            logs = nextLogs
+                        )
+                    }
+                }
                 val updatedTitle = outline.mainSubject.takeIf { it.isNotBlank() } ?: proj.title
                 updateAndPersist(proj.copy(title = updatedTitle, outline = outline))
-                _taskState.value = TaskUiState.Success("Scientific outline extracted (${outline.sections.size} sections).")
+                _taskState.value = TaskUiState.Success(
+                    if (uiLanguage.value == UiLanguage.FA) {
+                        "رئوس علمی استخراج شد (${outline.sections.size} بخش)."
+                    } else "Scientific outline extracted (${outline.sections.size} sections)."
+                )
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Analysis timed out", e)
-                _taskState.value = TaskUiState.Error("Analysis timed out. Please retry or upload fewer pages.")
+                val msg = "زمان تحلیل به پایان رسید. لطفاً دوباره امتحان کنید یا کلیدهای بیشتری فعال کنید."
+                appendLiveLog("خطای وقفه (Timeout): $msg")
+                _analysisStatus.update { it.copy(lastError = msg) }
+                _taskState.value = TaskUiState.Error(msg)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Scientific analysis failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Scientific analysis failed.")
+                val msg = e.localizedMessage ?: "Scientific analysis failed."
+                appendLiveLog("خطا در تحلیل: $msg")
+                _analysisStatus.update { it.copy(lastError = msg) }
+                _taskState.value = TaskUiState.Error(msg)
+            } finally {
+                // Guarantee button & UI never remain locked under any failure or cancellation
+                val poolEnd = apiKeyPool.currentSummary()
+                _analysisStatus.update {
+                    it.copy(
+                        isRunning = false,
+                        activeKeysCount = poolEnd.readyCount,
+                        coolingKeysCount = poolEnd.cooldownCount
+                    )
+                }
             }
         }
     }
@@ -252,7 +446,6 @@ class HiradiaViewModel @JvmOverloads constructor(
             try {
                 var slides = aiEngine.generateSlidesFromOutline(outline, proj.settings, proj.documents)
 
-                // Generate up to 2 automatic scientific illustrations if requested in strategy
                 val strategyName = proj.settings.imageStrategy.name
                 if (strategyName == "GENERATE_NEW" || strategyName == "COMBINATION") {
                     val candidates = slides.withIndex()

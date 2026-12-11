@@ -89,7 +89,13 @@ data class AppStrings(
     val helpWorkflowTitle: String,
     val helpAccuracyTitle: String,
     val helpPrivacyTitle: String,
-    val projectTitleLabel: String
+    val projectTitleLabel: String,
+    val apiKeyPoolTitle: String,
+    val apiKeyPoolSubtitle: String,
+    val addApiKeysAction: String,
+    val testKeyAction: String,
+    val clearCooldownsAction: String,
+    val liveStatusTitle: String
 )
 
 val PersianStrings = AppStrings(
@@ -173,8 +179,14 @@ val PersianStrings = AppStrings(
     languageSwitchLabel = "زبان رابط کاربری",
     helpWorkflowTitle = "روند ۱۰ مرحله‌ای تبدیل سند به ارائه علمی",
     helpAccuracyTitle = "اصول ۱۰گانه امانت‌داری و دقت علمی هیرادیا",
-    helpPrivacyTitle = "امنیت اسناد و هوش مصنوعی (Firebase AI Logic)",
-    projectTitleLabel = "عنوان پروژه"
+    helpPrivacyTitle = "امنیت اسناد و هوش مصنوعی",
+    projectTitleLabel = "عنوان پروژه",
+    apiKeyPoolTitle = "مدیریت چند کلید API جمنای (استخر هوشمند)",
+    apiKeyPoolSubtitle = "با افزودن چند کلید، صفحات PDF به‌صورت موازی تحلیل می‌شوند و در خطای 429 چرخش خودکار انجام می‌شود.",
+    addApiKeysAction = "افزودن کلید(ها)",
+    testKeyAction = "تست کلید",
+    clearCooldownsAction = "پاک‌کردن خنک‌سازی",
+    liveStatusTitle = "وضعیت زنده تحلیل و استخر کلیدها"
 )
 
 val EnglishStrings = AppStrings(
@@ -258,8 +270,14 @@ val EnglishStrings = AppStrings(
     languageSwitchLabel = "Interface Language",
     helpWorkflowTitle = "10-Step Academic Transformation Workflow",
     helpAccuracyTitle = "10 Critical Scientific Accuracy Rules",
-    helpPrivacyTitle = "Document Privacy & Firebase AI Logic",
-    projectTitleLabel = "Project Title"
+    helpPrivacyTitle = "Document Privacy & Local Key Vault",
+    projectTitleLabel = "Project Title",
+    apiKeyPoolTitle = "Multi-API Key Pool & Load Balancer",
+    apiKeyPoolSubtitle = "Add one or multiple Gemini API keys for parallel PDF analysis and automatic 429 cooldown failover.",
+    addApiKeysAction = "Add API Key(s)",
+    testKeyAction = "Test Key",
+    clearCooldownsAction = "Reset Cooldowns",
+    liveStatusTitle = "Live Analysis & Key Pool Status"
 )
 
 fun stringsFor(language: UiLanguage): AppStrings =

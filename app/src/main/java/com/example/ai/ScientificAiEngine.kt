@@ -2,20 +2,19 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.Log
 import com.example.model.DeckLanguage
 import com.example.model.IssueSeverity
-import com.example.model.OutlineSection
 import com.example.model.ProjectSettings
 import com.example.model.QualityControlReport
 import com.example.model.QualityIssue
 import com.example.model.ScientificOutline
-import com.example.model.ScientificTerm
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import com.example.model.UploadedDocItem
 import com.example.processing.DocumentProcessor
+import com.example.security.ApiKeyPoolManager
+import com.example.security.isFirebaseReady
 import com.google.firebase.Firebase
 import com.google.firebase.ai.GenerativeModel
 import com.google.firebase.ai.ai
@@ -33,37 +32,57 @@ import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
-import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "ScientificAiEngine"
-private const val PRIMARY_TIMEOUT_MS = 25_000L
-private const val FALLBACK_TIMEOUT_MS = 35_000L
+private const val PRIMARY_TIMEOUT_MS = 30_000L
+private const val FALLBACK_TIMEOUT_MS = 40_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
+
+private const val REST_PRIMARY_MODEL = "gemini-2.5-flash"
+private const val REST_FALLBACK_MODEL = "gemini-2.5-flash-lite"
+private const val REST_IMAGE_PRIMARY_MODEL = "gemini-3.1-flash-image"
+private const val REST_IMAGE_FALLBACK_MODEL = "gemini-2.5-flash-image"
+
+data class AnalysisProgressUpdate(
+    val stage: String,
+    val completedUnits: Int,
+    val totalUnits: Int,
+    val logMessage: String? = null
+)
 
 class ScientificAiEngine(
     private val context: Context,
-    private val documentProcessor: DocumentProcessor
+    private val documentProcessor: DocumentProcessor,
+    private val apiKeyPool: ApiKeyPoolManager,
+    private val restClient: GeminiRestClient = GeminiRestClient()
 ) {
     private val transientHttpRegex = Regex("\\b(?:429|503|504)\\b")
     private val nonTransientHttpRegex = Regex("\\b(?:400|401|403)\\b")
     private val transientPhrases = listOf(
-        "unavailable",
-        "overloaded",
-        "high demand",
-        "resource exhausted",
-        "resource_exhausted",
-        "quota",
-        "rate limit",
-        "too many requests",
-        "deadline exceeded"
+        "unavailable", "overloaded", "high demand", "resource exhausted",
+        "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
+    )
+
+    private data class AnalysisWorkUnit(
+        val index: Int,
+        val label: String,
+        val promptText: String,
+        val imagePath: String? = null
     )
 
     private fun imageOutputDir(): File {
@@ -72,156 +91,26 @@ class ScientificAiEngine(
         return dir
     }
 
-    private val outlineSchema by lazy {
-        Schema.obj(
-            properties = mapOf(
-                "mainSubject" to Schema.string("Primary scientific subject of the source material"),
-                "detectedDiscipline" to Schema.string("Academic discipline e.g. Botany, Cell Biology, Organic Chemistry"),
-                "summary" to Schema.string("Concise academic overview faithful to source"),
-                "learningObjectives" to Schema.array(Schema.string()),
-                "visualElementsDetected" to Schema.array(Schema.string()),
-                "sourceReferences" to Schema.array(Schema.string()),
-                "terminology" to Schema.array(
-                    Schema.obj(
-                        properties = mapOf(
-                            "persian" to Schema.string(),
-                            "english" to Schema.string(),
-                            "latin" to Schema.string(),
-                            "definition" to Schema.string()
-                        )
-                    )
-                ),
-                "sections" to Schema.array(
-                    Schema.obj(
-                        properties = mapOf(
-                            "title" to Schema.string(),
-                            "subtitle" to Schema.string(),
-                            "pageRef" to Schema.string(),
-                            "keyConcepts" to Schema.array(Schema.string()),
-                            "processes" to Schema.array(Schema.string()),
-                            "equationsOrTables" to Schema.array(Schema.string()),
-                            "visualCue" to Schema.string(),
-                            "isUncertain" to Schema.boolean(),
-                            "uncertaintyNote" to Schema.string()
-                        )
-                    )
-                )
-            )
-        )
-    }
-
-    private val deckSchema by lazy {
-        Schema.obj(
-            properties = mapOf(
-                "slides" to Schema.array(
-                    Schema.obj(
-                        properties = mapOf(
-                            "layoutType" to Schema.enumeration(
-                                values = SlideLayoutType.entries.map { it.name },
-                                description = "Best academic slide layout"
-                            ),
-                            "title" to Schema.string(),
-                            "subtitle" to Schema.string(),
-                            "bullets" to Schema.array(Schema.string()),
-                            "bodyParagraph" to Schema.string(),
-                            "processSteps" to Schema.array(Schema.string()),
-                            "tableHeaders" to Schema.array(Schema.string()),
-                            "tableRows" to Schema.array(Schema.array(Schema.string())),
-                            "sourcePageRef" to Schema.string(),
-                            "imagePrompt" to Schema.string("Accurate scientific illustration description if needed, else empty"),
-                            "imageCaption" to Schema.string(),
-                            "speakerNotes" to Schema.string(),
-                            "bilingualTerms" to Schema.array(
-                                Schema.obj(
-                                    properties = mapOf(
-                                        "persian" to Schema.string(),
-                                        "english" to Schema.string(),
-                                        "latin" to Schema.string(),
-                                        "definition" to Schema.string()
-                                    )
-                                )
-                            )
-                        )
-                    )
-                )
-            )
-        )
-    }
-
-    private val singleSlideSchema by lazy {
-        Schema.obj(
-            properties = mapOf(
-                "layoutType" to Schema.enumeration(values = SlideLayoutType.entries.map { it.name }),
-                "title" to Schema.string(),
-                "subtitle" to Schema.string(),
-                "bullets" to Schema.array(Schema.string()),
-                "bodyParagraph" to Schema.string(),
-                "processSteps" to Schema.array(Schema.string()),
-                "tableHeaders" to Schema.array(Schema.string()),
-                "tableRows" to Schema.array(Schema.array(Schema.string())),
-                "sourcePageRef" to Schema.string(),
-                "imagePrompt" to Schema.string(),
-                "imageCaption" to Schema.string(),
-                "speakerNotes" to Schema.string()
-            )
-        )
-    }
-
-    private val qcSchema by lazy {
-        Schema.obj(
-            properties = mapOf(
-                "summary" to Schema.string(),
-                "issues" to Schema.array(
-                    Schema.obj(
-                        properties = mapOf(
-                            "slideIndex" to Schema.integer("0-based slide index"),
-                            "severity" to Schema.enumeration(listOf("CRITICAL", "WARNING", "SUGGESTION")),
-                            "category" to Schema.string(),
-                            "message" to Schema.string(),
-                            "recommendation" to Schema.string(),
-                            "sourcePageRef" to Schema.string()
-                        )
-                    )
-                )
-            )
-        )
-    }
-
-    private fun structuredModel(schema: Schema, modelName: String, level: ThinkingLevel): GenerativeModel =
+    private fun firebaseStructuredModel(schema: Schema, modelName: String, level: ThinkingLevel): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = modelName,
             generationConfig = generationConfig {
                 responseMimeType = "application/json"
                 responseSchema = schema
                 maxOutputTokens = 8192
-                thinkingConfig = thinkingConfig {
-                    thinkingLevel = level
-                }
+                thinkingConfig = thinkingConfig { thinkingLevel = level }
             }
         )
 
-    private val primaryOutlineModel by lazy { structuredModel(outlineSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
-    private val fallbackOutlineModel by lazy { structuredModel(outlineSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
-
-    private val primaryDeckModel by lazy { structuredModel(deckSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
-    private val fallbackDeckModel by lazy { structuredModel(deckSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
-
-    private val primarySingleSlideModel by lazy { structuredModel(singleSlideSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
-    private val fallbackSingleSlideModel by lazy { structuredModel(singleSlideSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
-
-    private val primaryQcModel by lazy { structuredModel(qcSchema, "gemini-4-hydrogen", ThinkingLevel.LOW) }
-    private val fallbackQcModel by lazy { structuredModel(qcSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL) }
-
-    private val imageGenerationModel by lazy {
+    private fun firebaseImageModel(): GenerativeModel =
         Firebase.ai.generativeModel(
             modelName = "gemini-nano-banana-2.1",
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
             }
         )
-    }
 
-    private fun isTransientAiFailure(e: Exception): Boolean {
+    private fun isTransientFirebaseFailure(e: Exception): Boolean {
         if (e is RequestTimeoutException || e is QuotaExceededException) return true
         if (e is ServerException) {
             val msg = e.message.orEmpty().lowercase()
@@ -231,73 +120,331 @@ class ScientificAiEngine(
         return false
     }
 
-    private suspend fun <T> runWithFallback(
-        primary: GenerativeModel,
-        fallback: GenerativeModel,
-        block: suspend (GenerativeModel) -> T
-    ): T {
-        try {
-            return withTimeout(PRIMARY_TIMEOUT_MS) { block(primary) }
+    /**
+     * Executes an AI JSON call using the Multi-API Key Pool first (zero Firebase dependency),
+     * with automatic 429/Quota cooldown, key rotation, and optional Firebase AI Logic fallback.
+     */
+    private suspend fun executeJsonWithPoolOrFirebase(
+        promptText: String,
+        images: List<GeminiRestClient.InlineImage> = emptyList(),
+        rawBitmapsForFirebase: List<Bitmap> = emptyList(),
+        restSchema: JSONObject,
+        firebaseSchema: Schema,
+        onLog: (String) -> Unit = {}
+    ): String {
+        if (apiKeyPool.hasAnyEnabledKey()) {
+            return executeViaKeyPool(onLog) { apiKey, modelName ->
+                restClient.generateJson(
+                    apiKey = apiKey,
+                    modelName = modelName,
+                    promptText = promptText,
+                    images = images,
+                    responseSchemaJson = restSchema
+                )
+            }
+        }
+
+        if (!isFirebaseReady(context)) {
+            error(
+                "هیچ کلید API فعالی در استخر تنظیم نشده و Firebase هم در دسترس نیست. لطفاً در بخش تنظیمات حداقل یک کلید Gemini API اضافه کنید."
+            )
+        }
+
+        onLog("استفاده از مسیر پشتیبان Firebase AI Logic (کلید API محلی ثبت نشده است)")
+        val primary = firebaseStructuredModel(firebaseSchema, "gemini-4-hydrogen", ThinkingLevel.LOW)
+        val fallback = firebaseStructuredModel(firebaseSchema, "gemini-3.5-flash-lite", ThinkingLevel.MINIMAL)
+        val promptContent: Content = content {
+            text(promptText)
+            rawBitmapsForFirebase.forEach { image(it) }
+        }
+        return try {
+            withTimeout(PRIMARY_TIMEOUT_MS) {
+                buildString {
+                    primary.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
+                }
+            }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
-            Log.w(TAG, "Primary model timed out; failing over to flash-lite", e)
+            onLog("مدل اصلی Firebase با تاخیر مواجه شد؛ سوییچ به مدل سریع‌تر...")
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                buildString {
+                    fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            if (!isTransientAiFailure(e)) throw e
-            Log.w(TAG, "Primary model transient failure; failing over to flash-lite", e)
+            if (!isTransientFirebaseFailure(e)) throw e
+            onLog("خطای موقت Firebase؛ سوییچ به مدل پشتیبان...")
+            withTimeout(FALLBACK_TIMEOUT_MS) {
+                buildString {
+                    fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) }
+                }
+            }
         }
-        return withTimeout(FALLBACK_TIMEOUT_MS) { block(fallback) }
+    }
+
+    private suspend fun <T> executeViaKeyPool(
+        onLog: (String) -> Unit,
+        block: suspend (apiKey: String, modelName: String) -> T
+    ): T {
+        val triedInvalidOrFailed = mutableSetOf<String>()
+        var lastException: Exception? = null
+        val maxAttempts = (apiKeyPool.currentSummary().enabledCount * 2).coerceIn(3, 12)
+        var modelName = REST_PRIMARY_MODEL
+
+        for (attempt in 1..maxAttempts) {
+            currentCoroutineContext().ensureActive()
+            var keyEntry = apiKeyPool.acquireKey(excludedIds = triedInvalidOrFailed)
+            if (keyEntry == null) {
+                val waitMs = apiKeyPool.earliestCooldownRemainingMs()
+                if (waitMs in 1L..15_000L) {
+                    val waitSec = ((waitMs + 999L) / 1000L)
+                    onLog("همه کلیدها در خنک‌سازی هستند؛ انتظار ${waitSec}s تا آزاد شدن کلید بعدی...")
+                    delay(waitMs + 250L)
+                    triedInvalidOrFailed.clear()
+                    keyEntry = apiKeyPool.acquireKey()
+                }
+            }
+
+            if (keyEntry == null) {
+                val summary = apiKeyPool.currentSummary()
+                val msg = "هیچ کلید آماده در استخر وجود ندارد (کل: ${summary.totalCount}، خنک‌سازی: ${summary.cooldownCount}، نامعتبر: ${summary.invalidCount})."
+                throw IllegalStateException(lastException?.message ?: msg, lastException)
+            }
+
+            try {
+                val result = block(keyEntry.apiKey, modelName)
+                apiKeyPool.markSuccess(keyEntry.id)
+                return result
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: GeminiHttpException) {
+                lastException = e
+                when (e.statusCode) {
+                    429 -> {
+                        val cdMs = (e.retryAfterMs ?: 45_000L).coerceIn(15_000L, 120_000L)
+                        apiKeyPool.markCooldown(keyEntry.id, cdMs, e.message)
+                        triedInvalidOrFailed += keyEntry.id
+                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}) محدودیت نرخ 429 گرفت ← خنک‌سازی ${cdMs / 1000}s و چرخش به کلید بعدی")
+                    }
+                    401, 403 -> {
+                        apiKeyPool.markInvalid(keyEntry.id, e.message)
+                        triedInvalidOrFailed += keyEntry.id
+                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}) نامعتبر یا غیرمجاز بود (${e.statusCode}) ← علامت‌گذاری و جابه‌جایی به کلید بعدی")
+                    }
+                    404 -> {
+                        if (modelName != REST_FALLBACK_MODEL) {
+                            modelName = REST_FALLBACK_MODEL
+                            onLog("سوییچ به مدل جایگزین $modelName برای ${keyEntry.label}")
+                        } else {
+                            triedInvalidOrFailed += keyEntry.id
+                        }
+                    }
+                    503, 504 -> {
+                        apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.message)
+                        triedInvalidOrFailed += keyEntry.id
+                        onLog("${keyEntry.label} خطای موقت سرور (${e.statusCode}) داشت ← انتقال به کلید بعدی")
+                        delay(500L * attempt.coerceAtMost(4))
+                    }
+                    else -> {
+                        triedInvalidOrFailed += keyEntry.id
+                        onLog("خطا در ${keyEntry.label}: ${e.message}")
+                    }
+                }
+            } catch (e: Exception) {
+                lastException = e
+                triedInvalidOrFailed += keyEntry.id
+                onLog("خطای شبکه در ${keyEntry.label} (${keyEntry.maskedKey()}): ${e.localizedMessage ?: "Timeout"}")
+                delay(400L)
+            }
+        }
+        throw lastException ?: IllegalStateException("All API keys in pool failed to complete the request.")
     }
 
     suspend fun analyzeDocuments(
         docs: List<UploadedDocItem>,
-        outputLanguage: DeckLanguage
+        outputLanguage: DeckLanguage,
+        onProgress: (AnalysisProgressUpdate) -> Unit = {}
     ): ScientificOutline = withContext(Dispatchers.IO) {
-        val loadedBitmaps = mutableListOf<Bitmap>()
-        try {
-            val promptContent = content {
-                text(
-                    buildString {
-                        appendLine("You are HIRADIA Scientific Document Analyzer.")
-                        appendLine("CRITICAL SCIENTIFIC ACCURACY RULES:")
-                        appendLine("1. Never invent scientific facts, references, organs, or numbers.")
-                        appendLine("2. Preserve scientific names, Latin terminology, chemical/math formulas, units, and classifications verbatim.")
-                        appendLine("3. Mark unclear or low-contrast scanned passages with isUncertain=true and explain in uncertaintyNote.")
-                        appendLine("4. Preserve page numbers and source references in pageRef.")
-                        appendLine("5. Do NOT discard diagrams, tables, or key equations.")
-                        appendLine("Output language preference: ${outputLanguage.name} (provide Persian explanations when Persian or Bilingual, always keep English + Latin terms).")
-                        appendLine()
-                        docs.forEachIndexed { idx, d ->
-                            appendLine("=== SOURCE DOCUMENT ${idx + 1}: ${d.name} (${d.format.label}, ${d.pageCount} pages) ===")
-                            appendLine(d.extractedText.take(14000))
-                            if (d.qualityWarning != null) {
-                                appendLine("Quality warning: ${d.qualityWarning}")
+        val units = buildAnalysisUnits(docs, outputLanguage)
+        val poolSummary = apiKeyPool.currentSummary()
+        val usingPool = apiKeyPool.hasAnyEnabledKey()
+
+        if (!usingPool && !isFirebaseReady(context)) {
+            error("هیچ کلید API فعالی در استخر تنظیم نشده است. لطفاً در صفحه تنظیمات (یا نوار بالای همین صفحه) حداقل یک کلید Gemini API وارد و فعال کنید.")
+        }
+
+        val concurrency = if (usingPool) {
+            apiKeyPool.activeConcurrencyLimit().coerceIn(1, units.size.coerceAtLeast(1))
+        } else 1
+
+        onProgress(
+            AnalysisProgressUpdate(
+                stage = if (units.size > 1) "بهینه‌سازی تصاویر و آماده‌سازی ${units.size} بخش موازی" else "در حال آماده‌سازی سند برای تحلیل علمی",
+                completedUnits = 0,
+                totalUnits = units.size,
+                logMessage = if (usingPool) {
+                    "شروع تحلیل با ${poolSummary.readyCount} کلید فعال و هم‌زمانی $concurrency کارگر (${units.size} بخش/صفحه)"
+                } else {
+                    "شروع تحلیل تکی با مسیر پشتیبان Firebase"
+                }
+            )
+        )
+
+        val semaphore = Semaphore(concurrency)
+        val completedCounter = AtomicInteger(0)
+
+        val partialResults: List<ScientificOutline> = coroutineScope {
+            units.map { unit ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val inlineImages = mutableListOf<GeminiRestClient.InlineImage>()
+                        val fbBitmaps = mutableListOf<Bitmap>()
+
+                        try {
+                            if (unit.imagePath != null) {
+                                if (usingPool) {
+                                    val opt = documentProcessor.optimizeImageForUploadBytes(unit.imagePath, maxDim = 1024, maxBytes = 210_000)
+                                    if (opt != null) {
+                                        inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
+                                        val origKb = (opt.originalSizeBytes / 1024L).coerceAtLeast(1L)
+                                        val optKb = (opt.optimizedSizeBytes / 1024L).coerceAtLeast(1L)
+                                        onProgress(
+                                            AnalysisProgressUpdate(
+                                                stage = "در حال تحلیل موازی (${completedCounter.get()}/${units.size})",
+                                                completedUnits = completedCounter.get(),
+                                                totalUnits = units.size,
+                                                logMessage = "${unit.label}: بهینه‌سازی تصویر ($origKb KB ← $optKb KB) و ارسال..."
+                                            )
+                                        )
+                                    }
+                                } else {
+                                    documentProcessor.loadScaledBitmap(unit.imagePath, 960)?.let { bmp ->
+                                        fbBitmaps += bmp
+                                    }
+                                }
                             }
+
+                            val jsonStr = executeJsonWithPoolOrFirebase(
+                                promptText = unit.promptText,
+                                images = inlineImages,
+                                rawBitmapsForFirebase = fbBitmaps,
+                                restSchema = AiSchemasAndParsers.restOutlineSchema(),
+                                firebaseSchema = AiSchemasAndParsers.outlineSchema,
+                                onLog = { msg ->
+                                    onProgress(
+                                        AnalysisProgressUpdate(
+                                            stage = "پردازش ${unit.label}",
+                                            completedUnits = completedCounter.get(),
+                                            totalUnits = units.size,
+                                            logMessage = msg
+                                        )
+                                    )
+                                }
+                            )
+
+                            val doneNow = completedCounter.incrementAndGet()
+                            onProgress(
+                                AnalysisProgressUpdate(
+                                    stage = "در حال دریافت نتایج (${doneNow}/${units.size})",
+                                    completedUnits = doneNow,
+                                    totalUnits = units.size,
+                                    logMessage = "تکمیل ${unit.label} ($doneNow از ${units.size})"
+                                )
+                            )
+                            AiSchemasAndParsers.parseOutlineJson(jsonStr)
+                        } finally {
+                            fbBitmaps.forEach { it.recycle() }
                         }
                     }
-                )
-                // Attach up to 5 key page/diagram images under memory/payload budget
-                docs.flatMap { it.pageImagePaths }.take(5).forEach { path ->
-                    documentProcessor.loadScaledBitmap(path, 960)?.let { bmp ->
-                        loadedBitmaps += bmp
-                        image(bmp)
+                }
+            }.awaitAll()
+        }
+
+        val fallbackTitle = docs.firstOrNull()?.name?.substringBeforeLast('.').orEmpty().ifBlank { "Academic Document" }
+        val merged = AiSchemasAndParsers.mergePartialOutlines(partialResults, fallbackTitle)
+        onProgress(
+            AnalysisProgressUpdate(
+                stage = "تکمیل استخراج ساختار علمی",
+                completedUnits = units.size,
+                totalUnits = units.size,
+                logMessage = "تحلیل کامل شد: ${merged.sections.size} سرفصل و ${merged.terminology.size} اصطلاح تخصصی استخراج گردید."
+            )
+        )
+        merged
+    }
+
+    private fun buildAnalysisUnits(
+        docs: List<UploadedDocItem>,
+        outputLanguage: DeckLanguage
+    ): List<AnalysisWorkUnit> {
+        val rulesHeader = buildString {
+            appendLine("You are HIRADIA Scientific Document Analyzer.")
+            appendLine("CRITICAL SCIENTIFIC ACCURACY RULES:")
+            appendLine("1. Never invent scientific facts, references, organs, or numbers.")
+            appendLine("2. Preserve scientific names, Latin terminology, chemical/math formulas, units, and classifications verbatim.")
+            appendLine("3. Mark unclear or low-contrast scanned passages with isUncertain=true and explain in uncertaintyNote.")
+            appendLine("4. Preserve exact page numbers and source references in pageRef.")
+            appendLine("5. Do NOT discard diagrams, tables, or key equations.")
+            appendLine("Output language preference: ${outputLanguage.name} (provide Persian explanations when Persian or Bilingual, always keep English + Latin terms).")
+        }
+
+        val pageUnits = mutableListOf<AnalysisWorkUnit>()
+        var unitCounter = 0
+
+        docs.forEach { doc ->
+            if (doc.pageImagePaths.isNotEmpty() && apiKeyPool.hasAnyEnabledKey()) {
+                val pages = doc.pageImagePaths.take(16)
+                pages.forEachIndexed { pageIdx, imgPath ->
+                    unitCounter++
+                    val snippetHint = doc.pageSnippets.getOrNull(pageIdx).orEmpty()
+                    val prompt = buildString {
+                        appendLine(rulesHeader)
+                        appendLine("Analyze THIS SINGLE PAGE/VISUAL (${pageIdx + 1} of ${doc.pageCount}) from '${doc.name}' (${doc.format.label}).")
+                        if (snippetHint.isNotBlank()) appendLine("Page snippet hint: $snippetHint")
+                        if (doc.format.label != "PDF" && doc.extractedText.isNotBlank()) {
+                            appendLine("Document text context excerpt:\n${doc.extractedText.take(4500)}")
+                        }
+                        if (doc.qualityWarning != null) appendLine("Quality note: ${doc.qualityWarning}")
                     }
+                    pageUnits += AnalysisWorkUnit(
+                        index = unitCounter,
+                        label = "${doc.name.take(18)} • ص ${pageIdx + 1}",
+                        promptText = prompt,
+                        imagePath = imgPath
+                    )
+                }
+            } else {
+                // Text-only or single-request chunked path
+                val chunks = doc.extractedText.ifBlank { "Document ${doc.name}" }.chunked(9000).take(4)
+                chunks.forEachIndexed { cIdx, chunk ->
+                    unitCounter++
+                    val prompt = buildString {
+                        appendLine(rulesHeader)
+                        appendLine("=== SOURCE DOCUMENT: ${doc.name} (${doc.format.label}, part ${cIdx + 1}/${chunks.size}, ${doc.pageCount} pages) ===")
+                        appendLine(chunk)
+                        if (doc.qualityWarning != null) appendLine("Quality warning: ${doc.qualityWarning}")
+                    }
+                    pageUnits += AnalysisWorkUnit(
+                        index = unitCounter,
+                        label = "${doc.name.take(18)} • بخش ${cIdx + 1}",
+                        promptText = prompt,
+                        imagePath = if (cIdx == 0) doc.pageImagePaths.firstOrNull() else null
+                    )
                 }
             }
+        }
 
-            val jsonStr = runWithFallback(primaryOutlineModel, fallbackOutlineModel) { model ->
-                val sb = StringBuilder()
-                model.generateContentStream(promptContent).collect { chunk ->
-                    sb.append(chunk.text.orEmpty())
-                }
-                sb.toString()
-            }
-
-            if (jsonStr.isBlank()) error("Gemini returned an empty scientific outline.")
-            parseOutlineJson(jsonStr)
-        } finally {
-            loadedBitmaps.forEach { it.recycle() }
+        return pageUnits.ifEmpty {
+            listOf(
+                AnalysisWorkUnit(
+                    index = 1,
+                    label = "Document",
+                    promptText = rulesHeader + "\nNo extractable text found."
+                )
+            )
         }
     }
 
@@ -323,7 +470,7 @@ class ScientificAiEngine(
             appendLine("- Never fabricate scientific facts, data, or citations. Keep strict fidelity to the outline & source.")
             appendLine("- Include objectives slide=${settings.includeObjectives}, comparison tables=${settings.includeComparisonTables}, process steps=${settings.includeFlowcharts}, summary=${settings.includeSummary}, glossary=${settings.includeGlossary}, page numbers=${settings.includePageNumbers}, Latin terms=${settings.includeLatinTerms}.")
             appendLine("- Keep bullets concise and scannable (max 5 bullets per slide) to prevent slide text overflow.")
-            appendLine("- For diagram-heavy sections, populate imagePrompt (botanical/scientific diagram description with clean background and biological accuracy) and imageCaption.")
+            appendLine("- For diagram-heavy sections, populate imagePrompt and imageCaption.")
             appendLine()
             appendLine("MAIN SUBJECT: ${outline.mainSubject} (${outline.detectedDiscipline})")
             appendLine("SUMMARY: ${outline.summary}")
@@ -339,19 +486,15 @@ class ScientificAiEngine(
             appendLine("SOURCE REFERENCES: ${outline.sourceReferences.joinToString("; ")}")
         }
 
-        val jsonStr = runWithFallback(primaryDeckModel, fallbackDeckModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(promptText).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
-            }
-            sb.toString()
-        }
-
+        val jsonStr = executeJsonWithPoolOrFirebase(
+            promptText = promptText,
+            restSchema = AiSchemasAndParsers.restDeckSchema(),
+            firebaseSchema = AiSchemasAndParsers.deckSchema
+        )
         if (jsonStr.isBlank()) error("Gemini returned an empty slide deck.")
-        val rawSlides = parseDeckJson(jsonStr)
+        val rawSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
         val sourceImages = docs.flatMap { it.pageImagePaths }
 
-        // Attach matching source images as originalImagePath for comparison / preservation
         rawSlides.mapIndexed { idx, slide ->
             val matchedOriginal = if (sourceImages.isNotEmpty() &&
                 (slide.layoutType == SlideLayoutType.DIAGRAM_FOCUS || slide.imagePrompt.isNotBlank())
@@ -385,16 +528,13 @@ class ScientificAiEngine(
             outline?.let { appendLine("Course subject context: ${it.mainSubject}") }
         }
 
-        val jsonStr = runWithFallback(primarySingleSlideModel, fallbackSingleSlideModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(promptText).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
-            }
-            sb.toString()
-        }
+        val jsonStr = executeJsonWithPoolOrFirebase(
+            promptText = promptText,
+            restSchema = AiSchemasAndParsers.restSingleSlideSchema(),
+            firebaseSchema = AiSchemasAndParsers.singleSlideSchema
+        )
         if (jsonStr.isBlank()) error("Gemini returned empty content while regenerating slide.")
-        val obj = JSONObject(jsonStr)
-        parseSingleSlideObject(obj, slide.index).copy(
+        AiSchemasAndParsers.parseSingleSlideObject(JSONObject(jsonStr), slide.index).copy(
             id = slide.id,
             imagePath = slide.imagePath,
             originalImagePath = slide.originalImagePath,
@@ -422,12 +562,27 @@ class ScientificAiEngine(
             append("no decorative clutter, no fabricated organs or imaginary structures. $labelHint")
         }
 
-        val bitmap = withTimeout(IMAGE_TIMEOUT_MS) {
-            val response = imageGenerationModel.generateContent(prompt)
-            response.candidates.firstOrNull()
-                ?.content?.parts?.filterIsInstance<ImagePart>()
-                ?.firstOrNull()?.image
-        } ?: error("Image model did not return a generated illustration.")
+        val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
+            executeViaKeyPool(onLog = {}) { apiKey, _ ->
+                try {
+                    restClient.generateImage(apiKey, REST_IMAGE_PRIMARY_MODEL, prompt)
+                } catch (e: GeminiHttpException) {
+                    if (e.statusCode == 404) {
+                        restClient.generateImage(apiKey, REST_IMAGE_FALLBACK_MODEL, prompt)
+                    } else throw e
+                }
+            }
+        } else {
+            if (!isFirebaseReady(context)) {
+                error("برای تولید تصویر علمی، حداقل یک کلید Gemini API در تنظیمات وارد کنید.")
+            }
+            withTimeout(IMAGE_TIMEOUT_MS) {
+                firebaseImageModel().generateContent(prompt)
+                    .candidates.firstOrNull()
+                    ?.content?.parts?.filterIsInstance<ImagePart>()
+                    ?.firstOrNull()?.image
+            } ?: error("Image model did not return a generated illustration.")
+        }
 
         saveBitmapToFiles(bitmap, "ai_sci")
     }
@@ -438,29 +593,47 @@ class ScientificAiEngine(
         caption: String,
         deckLanguage: DeckLanguage
     ): String = withContext(Dispatchers.IO) {
-        val originalBmp = documentProcessor.loadScaledBitmap(originalPath, 1024)
-            ?: error("Original source image could not be loaded.")
-        try {
-            val labelHint = if (deckLanguage == DeckLanguage.ENGLISH) "English labels" else "clear Persian/English scientific labels"
-            val promptContent: Content = content {
-                image(originalBmp)
-                text(
-                    "Recreate and clarify this scientific educational diagram for '$slideTitle' ($caption). " +
-                        "Strictly preserve every biological/scientific structure, directional arrow, spatial relationship, and sequence from the original image. " +
-                        "Do NOT invent new organs, cells, or reversed labels. Clean white background, crisp lines, $labelHint."
-                )
-            }
-            val resultBitmap = withTimeout(IMAGE_TIMEOUT_MS) {
-                val response = imageGenerationModel.generateContent(promptContent)
-                response.candidates.firstOrNull()
-                    ?.content?.parts?.filterIsInstance<ImagePart>()
-                    ?.firstOrNull()?.image
-            } ?: error("Image model could not reconstruct this diagram.")
+        val labelHint = if (deckLanguage == DeckLanguage.ENGLISH) "English labels" else "clear Persian/English scientific labels"
+        val prompt = "Recreate and clarify this scientific educational diagram for '$slideTitle' ($caption). " +
+            "Strictly preserve every biological/scientific structure, directional arrow, spatial relationship, and sequence from the original image. " +
+            "Do NOT invent new organs, cells, or reversed labels. Clean white background, crisp lines, $labelHint."
 
-            saveBitmapToFiles(resultBitmap, "ai_enh")
-        } finally {
-            originalBmp.recycle()
+        val resultBitmap = if (apiKeyPool.hasAnyEnabledKey()) {
+            val opt = documentProcessor.optimizeImageForUploadBytes(originalPath, maxDim = 1024, maxBytes = 250_000)
+                ?: error("Original source image could not be loaded.")
+            val inline = GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
+            executeViaKeyPool(onLog = {}) { apiKey, _ ->
+                try {
+                    restClient.generateImage(apiKey, REST_IMAGE_PRIMARY_MODEL, prompt, inline)
+                } catch (e: GeminiHttpException) {
+                    if (e.statusCode == 404) {
+                        restClient.generateImage(apiKey, REST_IMAGE_FALLBACK_MODEL, prompt, inline)
+                    } else throw e
+                }
+            }
+        } else {
+            if (!isFirebaseReady(context)) {
+                error("برای بهبود دیاگرام، حداقل یک کلید Gemini API در تنظیمات وارد کنید.")
+            }
+            val originalBmp = documentProcessor.loadScaledBitmap(originalPath, 1024)
+                ?: error("Original source image could not be loaded.")
+            try {
+                val promptContent: Content = content {
+                    image(originalBmp)
+                    text(prompt)
+                }
+                withTimeout(IMAGE_TIMEOUT_MS) {
+                    firebaseImageModel().generateContent(promptContent)
+                        .candidates.firstOrNull()
+                        ?.content?.parts?.filterIsInstance<ImagePart>()
+                        ?.firstOrNull()?.image
+                } ?: error("Image model could not reconstruct this diagram.")
+            } finally {
+                originalBmp.recycle()
+            }
         }
+
+        saveBitmapToFiles(resultBitmap, "ai_enh")
     }
 
     suspend fun runQualityControl(
@@ -469,7 +642,6 @@ class ScientificAiEngine(
         docs: List<UploadedDocItem>
     ): QualityControlReport = withContext(Dispatchers.IO) {
         val deterministicIssues = mutableListOf<QualityIssue>()
-
         slides.forEachIndexed { idx, s ->
             if (s.title.isBlank()) {
                 deterministicIssues += QualityIssue(
@@ -486,21 +658,18 @@ class ScientificAiEngine(
                     slideIndex = idx,
                     severity = IssueSeverity.WARNING,
                     category = "Text Overflow Risk",
-                    message = "Slide ${idx + 1} ('${s.title}') may be overcrowded (${s.bullets.size} bullets, ${s.bodyParagraph.length} chars).",
-                    recommendation = "Split across two slides or tighten phrasing to prevent overflow in PPTX/PDF.",
+                    message = "Slide ${idx + 1} ('${s.title}') may be overcrowded (${s.bullets.size} bullets).",
+                    recommendation = "Split across two slides or tighten phrasing.",
                     sourcePageRef = s.sourcePageRef
                 )
             }
-            if (idx > 0 && s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS &&
-                s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES &&
-                s.sourcePageRef.isBlank()
-            ) {
+            if (idx > 0 && s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS && s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES && s.sourcePageRef.isBlank()) {
                 deterministicIssues += QualityIssue(
                     slideIndex = idx,
                     severity = IssueSeverity.SUGGESTION,
                     category = "Source Traceability",
                     message = "Slide ${idx + 1} ('${s.title}') has no source page reference.",
-                    recommendation = "Attach the original textbook page or slide number.",
+                    recommendation = "Attach the original textbook page number.",
                     sourcePageRef = ""
                 )
             }
@@ -510,7 +679,7 @@ class ScientificAiEngine(
                     severity = IssueSeverity.WARNING,
                     category = "Missing Figure Caption",
                     message = "Slide ${idx + 1} includes a visual figure without a scientific caption.",
-                    recommendation = "Add an explanatory caption noting whether the visual is original or AI-illustrated.",
+                    recommendation = "Add an explanatory caption.",
                     sourcePageRef = s.sourcePageRef
                 )
             }
@@ -528,20 +697,15 @@ class ScientificAiEngine(
             }
         }
 
-        val aiReport = runWithFallback(primaryQcModel, fallbackQcModel) { model ->
-            val sb = StringBuilder()
-            model.generateContentStream(promptText).collect { chunk ->
-                sb.append(chunk.text.orEmpty())
-            }
-            sb.toString()
-        }
-
-        val parsedAi = if (aiReport.isNotBlank()) parseQcJson(aiReport) else QualityControlReport()
+        val aiReport = executeJsonWithPoolOrFirebase(
+            promptText = promptText,
+            restSchema = AiSchemasAndParsers.restQcSchema(),
+            firebaseSchema = AiSchemasAndParsers.qcSchema
+        )
+        val parsedAi = if (aiReport.isNotBlank()) AiSchemasAndParsers.parseQcJson(aiReport) else QualityControlReport()
         QualityControlReport(
             checkedAt = System.currentTimeMillis(),
-            summary = parsedAi.summary.ifBlank {
-                "Checked ${slides.size} slides against source material."
-            },
+            summary = parsedAi.summary.ifBlank { "Checked ${slides.size} slides against source material." },
             issues = deterministicIssues + parsedAi.issues
         )
     }
@@ -556,110 +720,5 @@ class ScientificAiEngine(
             bitmap.recycle()
         }
         return file.absolutePath
-    }
-
-    private fun parseOutlineJson(raw: String): ScientificOutline {
-        val obj = JSONObject(raw)
-        val sectionsArr = obj.optJSONArray("sections") ?: JSONArray()
-        val sections = (0 until sectionsArr.length()).map { i ->
-            val s = sectionsArr.getJSONObject(i)
-            OutlineSection(
-                title = s.optString("title"),
-                subtitle = s.optString("subtitle"),
-                pageRef = s.optString("pageRef"),
-                keyConcepts = s.optJSONArray("keyConcepts").toStringList(),
-                processes = s.optJSONArray("processes").toStringList(),
-                equationsOrTables = s.optJSONArray("equationsOrTables").toStringList(),
-                visualCue = s.optString("visualCue"),
-                isUncertain = s.optBoolean("isUncertain", false),
-                uncertaintyNote = s.optString("uncertaintyNote")
-            )
-        }
-        return ScientificOutline(
-            mainSubject = obj.optString("mainSubject"),
-            detectedDiscipline = obj.optString("detectedDiscipline"),
-            summary = obj.optString("summary"),
-            learningObjectives = obj.optJSONArray("learningObjectives").toStringList(),
-            sections = sections,
-            terminology = parseTerms(obj.optJSONArray("terminology")),
-            visualElementsDetected = obj.optJSONArray("visualElementsDetected").toStringList(),
-            sourceReferences = obj.optJSONArray("sourceReferences").toStringList()
-        )
-    }
-
-    private fun parseDeckJson(raw: String): List<SlideItem> {
-        val root = JSONObject(raw)
-        val arr = root.optJSONArray("slides") ?: JSONArray()
-        return (0 until arr.length()).map { idx ->
-            parseSingleSlideObject(arr.getJSONObject(idx), idx)
-        }
-    }
-
-    private fun parseSingleSlideObject(obj: JSONObject, idx: Int): SlideItem {
-        val layout = runCatching {
-            SlideLayoutType.valueOf(obj.optString("layoutType"))
-        }.getOrDefault(SlideLayoutType.CONCEPT_EXPLANATION)
-
-        val rowsArr = obj.optJSONArray("tableRows") ?: JSONArray()
-        val rows = (0 until rowsArr.length()).map { r ->
-            rowsArr.optJSONArray(r).toStringList()
-        }
-
-        return SlideItem(
-            index = idx,
-            layoutType = layout,
-            title = obj.optString("title"),
-            subtitle = obj.optString("subtitle"),
-            bullets = obj.optJSONArray("bullets").toStringList(),
-            bodyParagraph = obj.optString("bodyParagraph"),
-            processSteps = obj.optJSONArray("processSteps").toStringList(),
-            tableHeaders = obj.optJSONArray("tableHeaders").toStringList(),
-            tableRows = rows,
-            bilingualTerms = parseTerms(obj.optJSONArray("bilingualTerms")),
-            sourcePageRef = obj.optString("sourcePageRef"),
-            imagePrompt = obj.optString("imagePrompt"),
-            imageCaption = obj.optString("imageCaption"),
-            speakerNotes = obj.optString("speakerNotes")
-        )
-    }
-
-    private fun parseQcJson(raw: String): QualityControlReport {
-        val obj = JSONObject(raw)
-        val arr = obj.optJSONArray("issues") ?: JSONArray()
-        val issues = (0 until arr.length()).map { i ->
-            val it = arr.getJSONObject(i)
-            val sev = runCatching { IssueSeverity.valueOf(it.optString("severity")) }
-                .getOrDefault(IssueSeverity.WARNING)
-            QualityIssue(
-                slideIndex = it.optInt("slideIndex", 0).coerceAtLeast(0),
-                severity = sev,
-                category = it.optString("category"),
-                message = it.optString("message"),
-                recommendation = it.optString("recommendation"),
-                sourcePageRef = it.optString("sourcePageRef")
-            )
-        }
-        return QualityControlReport(
-            summary = obj.optString("summary"),
-            issues = issues
-        )
-    }
-
-    private fun parseTerms(arr: JSONArray?): List<ScientificTerm> {
-        if (arr == null) return emptyList()
-        return (0 until arr.length()).map { i ->
-            val t = arr.getJSONObject(i)
-            ScientificTerm(
-                persian = t.optString("persian"),
-                english = t.optString("english"),
-                latin = t.optString("latin"),
-                definition = t.optString("definition")
-            )
-        }
-    }
-
-    private fun JSONArray?.toStringList(): List<String> {
-        if (this == null) return emptyList()
-        return (0 until length()).map { optString(it) }.filter { it.isNotBlank() }
     }
 }

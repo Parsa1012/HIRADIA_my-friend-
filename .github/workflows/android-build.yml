@@ -37,7 +37,7 @@ jobs:
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Installable APK (v1.0.1)
+      - name: Build Installable APK (v1.0.2)
         run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Verify APK signature & package integrity
@@ -46,7 +46,7 @@ jobs:
           test -s "$APK_SRC"
           BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
           "$BUILD_TOOLS/apksigner" verify --verbose "$APK_SRC"
-          cp "$APK_SRC" "HIRADIA-v1.0.1.apk"
+          cp "$APK_SRC" "HIRADIA-v1.0.2.apk"
 
       - name: Run JVM Unit Tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
@@ -54,13 +54,13 @@ jobs:
       - name: Upload Direct Unzipped APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          path: HIRADIA-v1.0.1.apk
+          path: HIRADIA-v1.0.2.apk
           archive: false
 
-      - name: Publish GitHub Release v1.0.1
+      - name: Publish GitHub Release v1.0.2
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "v1.0.1" >/dev/null 2>&1 || gh release create "v1.0.1" --target "${{ github.sha }}" --title "HIRADIA v1.0.1" --notes-file RELEASE_NOTES.md
-          gh release upload "v1.0.1" "HIRADIA-v1.0.1.apk" --clobber
+          gh release view "v1.0.2" >/dev/null 2>&1 || gh release create "v1.0.2" --target "${{ github.sha }}" --title "HIRADIA v1.0.2" --notes-file RELEASE_NOTES.md
+          gh release upload "v1.0.2" "HIRADIA-v1.0.2.apk" --clobber

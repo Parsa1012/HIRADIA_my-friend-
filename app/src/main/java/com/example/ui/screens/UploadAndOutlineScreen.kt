@@ -58,10 +58,13 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.localization.LocalAppStrings
+import com.example.localization.UiLanguage
 import com.example.model.HiradiaProject
 import com.example.model.OutlineSection
 import com.example.model.UploadedDocItem
 import com.example.processing.DocumentProcessor
+import com.example.ui.components.LiveAnalysisStatusCard
+import com.example.ui.state.AnalysisLiveStatus
 import com.example.ui.theme.ScientificWarning
 import com.example.ui.theme.ScientificWarningBg
 import java.io.File
@@ -70,10 +73,13 @@ import java.io.File
 fun UploadAndOutlineScreen(
     project: HiradiaProject,
     documentProcessor: DocumentProcessor,
+    uiLanguage: UiLanguage,
+    analysisStatus: AnalysisLiveStatus,
     onProjectTitleChange: (String) -> Unit,
     onPickFiles: () -> Unit,
     onRemoveDoc: (String) -> Unit,
     onAnalyzeDocuments: () -> Unit,
+    onOpenApiKeysSettings: () -> Unit,
     onUpdateSection: (OutlineSection) -> Unit,
     onAddSection: () -> Unit,
     onRemoveSection: (String) -> Unit,
@@ -192,6 +198,14 @@ fun UploadAndOutlineScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                LiveAnalysisStatusCard(
+                    status = analysisStatus,
+                    uiLanguage = uiLanguage,
+                    onManageKeysClick = onOpenApiKeysSettings
+                )
             }
 
             item {

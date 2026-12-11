@@ -30,10 +30,16 @@ class DocumentProcessor(private val context: Context) {
 
     companion object {
         const val MAX_FILE_SIZE_BYTES = 25L * 1024L * 1024L
-        private const val MAX_PDF_RENDER_PAGES = 12
-        private const val TARGET_RENDER_WIDTH_PX = 1200
-        private const val MAX_EMBEDDED_IMAGES = 10
+        private const val MAX_PDF_RENDER_PAGES = 16
+        private const val TARGET_RENDER_WIDTH_PX = 1080
+        private const val MAX_EMBEDDED_IMAGES = 12
     }
+
+    data class OptimizedImagePayload(
+        val bytes: ByteArray,
+        val originalSizeBytes: Long,
+        val optimizedSizeBytes: Long
+    )
 
     private fun imageDir(): File {
         val dir = File(context.filesDir, "images")
@@ -138,7 +144,7 @@ class DocumentProcessor(private val context: Context) {
 
                                 val outFile = File(imageDir(), "pdf_p${pageIndex + 1}_${UUID.randomUUID().toString().take(6)}.jpg")
                                 FileOutputStream(outFile).use { fos ->
-                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 82, fos)
+                                    bitmap.compress(Bitmap.CompressFormat.JPEG, 78, fos)
                                 }
                                 pageImagePaths += outFile.absolutePath
                                 snippets += "Page ${pageIndex + 1} (${page.width}x${page.height} pt)"
@@ -464,6 +470,46 @@ class DocumentProcessor(private val context: Context) {
         BitmapFactory.decodeFile(path, bounds)
         val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim, maxDim)
         return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+    }
+
+    fun optimizeImageForUploadBytes(
+        path: String,
+        maxDim: Int = 1024,
+        maxBytes: Int = 220_000
+    ): OptimizedImagePayload? {
+        val file = File(path)
+        if (!file.exists()) return null
+        val originalSize = file.length()
+        val bmp = loadScaledBitmap(path, maxDim) ?: return null
+        return try {
+            val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
+                val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+                Bitmap.createScaledBitmap(
+                    bmp,
+                    (bmp.width * ratio).toInt().coerceAtLeast(1),
+                    (bmp.height * ratio).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else bmp
+
+            var quality = 80
+            var bytes = ByteArray(0)
+            while (quality >= 52) {
+                val out = java.io.ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                bytes = out.toByteArray()
+                if (bytes.size <= maxBytes) break
+                quality -= 12
+            }
+            if (scaled !== bmp) scaled.recycle()
+            OptimizedImagePayload(
+                bytes = bytes,
+                originalSizeBytes = originalSize,
+                optimizedSizeBytes = bytes.size.toLong()
+            )
+        } finally {
+            bmp.recycle()
+        }
     }
 
     fun formatSize(bytes: Long): String {

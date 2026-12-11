@@ -66,9 +66,9 @@ fun HelpScreen(uiLanguage: UiLanguage) {
     )
 
     val privacyNote = if (isFa) {
-        "اسناد آپلودشده و تاریخچه پروژه‌ها به‌صورت محلی در حافظه امن دستگاه (Room) نگهداری می‌شوند. درخواست‌های هوش مصنوعی از طریق Firebase AI Logic و App Check بدون قرار دادن کلید API در کد اپلیکیشن انجام می‌گیرند. برای تحلیل و تولید محتوای هوش مصنوعی اتصال اینترنت لازم است."
+        "اسناد آپلودشده و تاریخچه پروژه‌ها به‌صورت محلی در حافظه امن دستگاه (Room) نگهداری می‌شوند. کلیدهای Gemini API شما در استخر چندکلیدی تنظیمات، به‌صورت رمزنگاری‌شده (Android Keystore AES-256) روی دستگاه ذخیره شده و درخواست‌های تحلیل علمی به‌صورت مستقیم و موازی با چرخش خودکار در زمان محدودیت نرخ (429) اجرا می‌شوند—بدون وابستگی اجباری به Firebase."
     } else {
-        "Uploaded documents, project drafts, and exports remain stored locally on your device using Room and private app storage. All Gemini requests run securely through Firebase AI Logic with App Check attestation—no API keys are stored inside the APK. Internet connectivity is required for AI analysis and illustration generation."
+        "Uploaded documents, project drafts, and exports remain stored locally on your device using Room and private app storage. Your Gemini API keys in the Multi-API Key Pool are encrypted on-device via Android Keystore (AES-256-GCM) and used directly for concurrent page analysis with automatic 429 cooldown rotation, without requiring Firebase."
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
