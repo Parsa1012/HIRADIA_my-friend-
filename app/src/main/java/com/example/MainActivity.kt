@@ -150,6 +150,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val isTestingAllKeys by viewModel.isTestingAllKeys.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
+    val failedSlideSectionIds by viewModel.failedSlideSectionIds.collectAsStateWithLifecycle()
 
     var pendingSaveRecord by remember { mutableStateOf<ExportRecord?>(null) }
 
@@ -387,6 +388,12 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                         viewModel.generateSlidesAndIllustrations {
                                             navigateTo(HiradiaRoutes.STUDIO)
                                         }
+                                    },
+                                    failedSlideSectionCount = failedSlideSectionIds.size,
+                                    onRetryFailedSections = {
+                                        viewModel.retryFailedSlideSections {
+                                            navigateTo(HiradiaRoutes.STUDIO)
+                                        }
                                     }
                                 )
                             }
@@ -432,7 +439,9 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onRegenerateSlide = { idx, instr -> viewModel.regenerateSlide(idx, instr) },
                                     onGenerateIllustration = { idx, prompt -> viewModel.generateIllustrationForSlide(idx, prompt) },
                                     onEnhanceDiagram = { idx -> viewModel.enhanceOriginalDiagram(idx) },
-                                    onUseOriginalImage = { idx -> viewModel.useOriginalImageForSlide(idx) }
+                                    onUseOriginalImage = { idx -> viewModel.useOriginalImageForSlide(idx) },
+                                    failedSlideSectionCount = failedSlideSectionIds.size,
+                                    onRetryFailedSections = { viewModel.retryFailedSlideSections() }
                                 )
                             }
                             composable(HiradiaRoutes.EXPORT) {

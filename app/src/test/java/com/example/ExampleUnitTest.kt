@@ -3,6 +3,7 @@ package com.example
 import com.example.ai.AiCircuitBreaker
 import com.example.ai.AiEventLogger
 import com.example.ai.AiEventSeverity
+import com.example.ai.AiSchemasAndParsers
 import com.example.ai.CircuitBreakerOpenException
 import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
@@ -12,6 +13,7 @@ import com.example.ai.sanitizeSensitiveMessage
 import com.example.model.DeckLanguage
 import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
+import com.example.model.OutlineSection
 import com.example.model.PresentationStyle
 import com.example.model.ProjectSettings
 import com.example.model.ScientificOutline
@@ -333,5 +335,48 @@ class ExampleUnitTest {
         val logged = logger.events.value.first().message
         assertFalse(logged.contains("AIzaSySecretTokenValue"))
         assertFalse(logged.contains("GeminiRestClient.kt"))
+    }
+
+    @Test
+    fun outlineConsolidation_mergesOverlappingHeadingsAndFiltersGlossaryStubs() {
+        val term = ScientificTerm(persian = "میتوز", english = "Mitosis", definition = "تقسیم هسته")
+        val p1 = ScientificOutline(
+            mainSubject = "رشد گیاهی",
+            detectedDiscipline = "Botany",
+            sections = listOf(
+                OutlineSection(
+                    title = "۱. مریستم‌های رأسی",
+                    subtitle = "بررسی ساختار بخش انتهایی ساقه",
+                    pageRef = "1",
+                    keyConcepts = listOf("لایه تونیکا")
+                ),
+                OutlineSection(title = "میتوز") // fragmented glossary stub
+            ),
+            terminology = listOf(term)
+        )
+        val p2 = ScientificOutline(
+            mainSubject = "رشد گیاهی",
+            sections = listOf(
+                OutlineSection(
+                    title = "مریستم‌های رأسی",
+                    pageRef = "2",
+                    keyConcepts = listOf("لایه کورپوس"),
+                    processes = listOf("تمایز بافتی")
+                ),
+                OutlineSection(
+                    title = "۲. بافت‌های هادی اولیه",
+                    subtitle = "آوند چوبی و آبکش",
+                    pageRef = "3",
+                    keyConcepts = listOf("پروتوگزیلم")
+                )
+            ),
+            terminology = listOf(term)
+        )
+
+        val merged = AiSchemasAndParsers.mergePartialOutlines(listOf(p1, p2), "Fallback")
+        assertEquals(2, merged.sections.size)
+        assertEquals(listOf("لایه تونیکا", "لایه کورپوس"), merged.sections[0].keyConcepts)
+        assertEquals("1, 2", merged.sections[0].pageRef)
+        assertEquals(1, merged.terminology.size)
     }
 }

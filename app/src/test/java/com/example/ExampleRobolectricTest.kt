@@ -3,9 +3,14 @@ package com.example
 import android.content.Context
 import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
+import com.example.ai.AiSchemasAndParsers
+import com.example.ai.AnalysisCheckpointStore
 import com.example.export.PptxExporter
+import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
+import com.example.model.DocFormat
 import com.example.model.HiradiaProject
+import com.example.model.OutlineSection
 import com.example.model.PresentationStyle
 import com.example.model.ProjectJsonCodec
 import com.example.model.ProjectSettings
@@ -13,9 +18,14 @@ import com.example.model.ScientificOutline
 import com.example.model.ScientificTerm
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
+import com.example.model.UploadedDocItem
+import com.example.model.WritingStyle
 import com.example.processing.DocumentProcessor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -121,5 +131,69 @@ class ExampleRobolectricTest {
         assertEquals(2, parsed.pageCount)
         assertTrue(parsed.extractedText.contains("مریستم رأسی"))
         assertTrue(parsed.extractedText.contains("Xylem"))
+    }
+
+    @Test
+    fun `schema repair handles markdown wrapped and truncated slide json`() {
+        val wrappedAndTruncated = """
+            Here is your structured output:
+            ```json
+            {
+              "slides": [
+                {
+                  "layoutType": "TITLE_COVER",
+                  "title": "مریستم رأسی (Apical Meristem)",
+                  "subtitle": "ساختار و رشد اولیه گیاه",
+                  "bullets": ["تقسیم میتوزی فعال", "تولید بافت‌های اولیه",],
+                  "sourcePageRef": "p. 1",
+                },
+                {
+                  "layoutType": "CONCEPT_EXPLANATION",
+                  "title": "لایه تونیکا و کورپوس",
+                  "bullets": ["لایه بیرونی تونیکا", "کورپوس داخلی"],
+                  "bodyParagraph": "متن ناتمام به دلیل محدودیت توکن
+        """.trimIndent()
+
+        val slides = AiSchemasAndParsers.parseDeckJson(wrappedAndTruncated)
+        assertTrue(slides.isNotEmpty())
+        assertEquals(SlideLayoutType.TITLE_COVER, slides[0].layoutType)
+        assertEquals("مریستم رأسی (Apical Meristem)", slides[0].title)
+        assertEquals(2, slides[0].bullets.size)
+        if (slides.size >= 2) {
+            assertEquals("لایه تونیکا و کورپوس", slides[1].title)
+        }
+    }
+
+    @Test
+    fun `checkpoint store caches outline by docs and settings signature`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("hiradia_ckpt_test").toFile()
+        try {
+            val store = AnalysisCheckpointStore(tempDir)
+            val doc = UploadedDocItem(
+                id = "doc-1",
+                uriString = "file:///sample.pdf",
+                name = "botany.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 1024L,
+                format = DocFormat.PDF,
+                pageCount = 6,
+                extractedText = "Sample botany text"
+            )
+            val sigStandard = store.computeSignature(listOf(doc), DeckLanguage.PERSIAN, ContentLevel.STANDARD, WritingStyle.ACADEMIC)
+            val sigDetailed = store.computeSignature(listOf(doc), DeckLanguage.PERSIAN, ContentLevel.DETAILED, WritingStyle.EXAM_ORIENTED)
+            assertNotEquals(sigStandard, sigDetailed)
+
+            val outline = ScientificOutline(
+                mainSubject = "آناتومی گیاهی",
+                sections = listOf(OutlineSection(title = "مریستم", keyConcepts = listOf("تقسیم")))
+            )
+            store.saveCachedOutline(sigStandard, outline)
+            val loaded = store.loadCachedOutline(sigStandard)
+            assertNotNull(loaded)
+            assertEquals("آناتومی گیاهی", loaded?.mainSubject)
+            assertNull(store.loadCachedOutline(sigDetailed))
+        } finally {
+            tempDir.deleteRecursively()
+        }
     }
 }

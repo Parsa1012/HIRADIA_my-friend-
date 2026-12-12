@@ -98,7 +98,8 @@ data class AppStrings(
     val pauseOperation: String,
     val resumeOperation: String,
     val clearCooldownsAction: String,
-    val liveStatusTitle: String
+    val liveStatusTitle: String,
+    val retryFailedSections: String
 )
 
 val PersianStrings = AppStrings(
@@ -192,7 +193,8 @@ val PersianStrings = AppStrings(
     pauseOperation = "مکث",
     resumeOperation = "ادامه تحلیل",
     clearCooldownsAction = "پاک‌کردن خنک‌سازی",
-    liveStatusTitle = "وضعیت زنده تحلیل و استخر کلیدها"
+    liveStatusTitle = "وضعیت زنده تحلیل و استخر کلیدها",
+    retryFailedSections = "تلاش مجدد بخش‌های ناموفق"
 )
 
 val EnglishStrings = AppStrings(
@@ -286,7 +288,8 @@ val EnglishStrings = AppStrings(
     pauseOperation = "Pause",
     resumeOperation = "Resume",
     clearCooldownsAction = "Reset Cooldowns",
-    liveStatusTitle = "Live Analysis & Key Pool Status"
+    liveStatusTitle = "Live Analysis & Key Pool Status",
+    retryFailedSections = "Retry Failed Sections"
 )
 
 fun stringsFor(language: UiLanguage): AppStrings =

@@ -2,8 +2,10 @@ package com.example.ai
 
 import android.content.Context
 import android.graphics.Bitmap
+import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
 import com.example.model.IssueSeverity
+import com.example.model.OutlineSection
 import com.example.model.ProjectSettings
 import com.example.model.QualityControlReport
 import com.example.model.QualityIssue
@@ -11,8 +13,10 @@ import com.example.model.ScientificOutline
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import com.example.model.UploadedDocItem
+import com.example.model.WritingStyle
 import com.example.processing.DocumentProcessor
 import com.example.security.ApiKeyPoolManager
+import com.example.security.EnginePreset
 import com.example.security.GeminiModelCatalog
 import com.example.security.isFirebaseReady
 import com.google.firebase.Firebase
@@ -52,11 +56,12 @@ import java.io.IOException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-private const val PRIMARY_TIMEOUT_MS = 32_000L
-private const val FALLBACK_TIMEOUT_MS = 42_000L
+private const val PRIMARY_TIMEOUT_MS = 38_000L
+private const val FALLBACK_TIMEOUT_MS = 48_000L
 private const val IMAGE_TIMEOUT_MS = 60_000L
 
 class RecoverableAnalysisException(
@@ -82,6 +87,22 @@ data class AnalysisProgressUpdate(
     val exceptionType: String? = null
 )
 
+data class SlideGenerationProgress(
+    val stageFa: String,
+    val stageEn: String,
+    val completedBatches: Int,
+    val totalBatches: Int,
+    val generatedSlidesCount: Int
+)
+
+data class SlideGenerationResult(
+    val slides: List<SlideItem>,
+    val failedSectionIds: List<String> = emptyList(),
+    val failedSectionTitles: List<String> = emptyList(),
+    val errorSummary: String? = null,
+    val fromCache: Boolean = false
+)
+
 class ScientificAiEngine(
     private val context: Context,
     private val documentProcessor: DocumentProcessor,
@@ -97,12 +118,21 @@ class ScientificAiEngine(
         "unavailable", "overloaded", "high demand", "resource exhausted",
         "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
     )
+    private val deckCache = ConcurrentHashMap<String, List<SlideItem>>()
 
     private data class AnalysisWorkUnit(
         val index: Int,
         val label: String,
         val promptText: String,
-        val imagePath: String? = null
+        val imagePaths: List<String> = emptyList()
+    )
+
+    private data class SlideBatchSpec(
+        val batchIndex: Int,
+        val sections: List<OutlineSection>,
+        val includeIntro: Boolean,
+        val includeOutro: Boolean,
+        val targetSlideCount: Int
     )
 
     private fun imageOutputDir(): File {
@@ -148,6 +178,7 @@ class ScientificAiEngine(
         firebaseSchema: Schema,
         requestLabel: String = "JSON",
         preferIdleKeys: Boolean = false,
+        minTimeoutMs: Int = 0,
         onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
         onLog: (String) -> Unit = {}
@@ -156,6 +187,7 @@ class ScientificAiEngine(
             return executeViaKeyPool(
                 requestLabel = requestLabel,
                 preferIdleKeys = preferIdleKeys,
+                minTimeoutMs = minTimeoutMs,
                 onKeyAssigned = onKeyAssigned,
                 onRetry = onRetry,
                 onLog = onLog
@@ -190,7 +222,7 @@ class ScientificAiEngine(
             rawBitmapsForFirebase.forEach { image(it) }
         }
         return try {
-            withTimeout(PRIMARY_TIMEOUT_MS) {
+            withTimeout(maxOf(PRIMARY_TIMEOUT_MS, minTimeoutMs.toLong())) {
                 buildString { primary.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         } catch (e: TimeoutCancellationException) {
@@ -198,7 +230,7 @@ class ScientificAiEngine(
             onRetry()
             onKeyAssigned("Firebase AI", fallbackModel)
             onLog("تاخیر در مدل اصلی؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
-            withTimeout(FALLBACK_TIMEOUT_MS) {
+            withTimeout(maxOf(FALLBACK_TIMEOUT_MS, minTimeoutMs.toLong())) {
                 buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         } catch (e: CancellationException) {
@@ -208,7 +240,7 @@ class ScientificAiEngine(
             onRetry()
             onKeyAssigned("Firebase AI", fallbackModel)
             onLog("خطای موقت؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
-            withTimeout(FALLBACK_TIMEOUT_MS) {
+            withTimeout(maxOf(FALLBACK_TIMEOUT_MS, minTimeoutMs.toLong())) {
                 buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
             }
         }
@@ -217,6 +249,7 @@ class ScientificAiEngine(
     private suspend fun <T> executeViaKeyPool(
         requestLabel: String = "Task",
         preferIdleKeys: Boolean = true,
+        minTimeoutMs: Int = 0,
         onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
         onLog: (String) -> Unit,
@@ -229,6 +262,7 @@ class ScientificAiEngine(
         var lastException: Exception? = null
         val enabledCount = apiKeyPool.currentSummary().enabledCount.coerceAtLeast(1)
         val maxAttempts = (enabledCount * modelChain.size * 2).coerceIn(4, 18)
+        val effectiveTimeoutMs = maxOf(cfg.requestTimeoutMs, minTimeoutMs).coerceIn(15_000, 90_000)
 
         for (attempt in 1..maxAttempts) {
             currentCoroutineContext().ensureActive()
@@ -311,14 +345,13 @@ class ScientificAiEngine(
 
             var keySettled = false
             try {
-                // Staggered delayed queue prevents simultaneous bursts at the server
                 requestQueue.awaitTurn(
                     minSpacingMs = cfg.requestSpacingMs,
                     label = "$requestLabel • ${keyEntry.label}",
                     onLiveLine = onLog
                 )
 
-                val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, cfg.requestTimeoutMs)
+                val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, effectiveTimeoutMs)
                 apiKeyPool.markSuccess(keyEntry.id)
                 keySettled = true
                 circuitBreaker.recordSuccess { line -> onLog(line) }
@@ -442,7 +475,7 @@ class ScientificAiEngine(
                     cause = e
                 )
             } catch (e: SocketTimeoutException) {
-                val timeoutEx = NetworkTimeoutException(cfg.requestTimeoutMs, e.localizedMessage ?: "Socket timeout", e)
+                val timeoutEx = NetworkTimeoutException(effectiveTimeoutMs, e.localizedMessage ?: "Socket timeout", e)
                 lastException = timeoutEx
                 onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 18_000L, timeoutEx.userMessageFa)
@@ -458,7 +491,7 @@ class ScientificAiEngine(
                 circuitBreaker.recordFailure(netEx) { line -> onLog(line) }
                 eventLogger.log(AiEventSeverity.ERROR, "Network", netEx.userMessageFa, netEx, onLog)
                 throw RecoverableAnalysisException(
-                    userMessage = "اتصال اینترنت موقتاً قطع شد — سیستم به محض برقراری ارتباط از صفحه متوقف‌شده ادامه می‌دهد.",
+                    userMessage = "اتصال اینترنت موقتاً قطع شد — سیستم به محض برقراری ارتباط از بخش متوقف‌شده ادامه می‌دهد.",
                     suggestedDelayMs = 8_000L,
                     exceptionType = netEx.errorCode,
                     cause = netEx
@@ -510,10 +543,11 @@ class ScientificAiEngine(
         docs: List<UploadedDocItem>,
         outputLanguage: DeckLanguage,
         checkpointStore: AnalysisCheckpointStore,
+        settings: ProjectSettings = ProjectSettings(deckLanguage = outputLanguage),
+        forceRefresh: Boolean = false,
         onProgress: (AnalysisProgressUpdate) -> Unit = {},
         onPartialOutline: suspend (ScientificOutline, completed: Int, total: Int) -> Unit = { _, _, _ -> }
     ): ScientificOutline = withContext(Dispatchers.IO) {
-        val units = buildAnalysisUnits(docs, outputLanguage)
         val cfg = apiKeyPool.executionConfig.value
         val usingPool = apiKeyPool.hasAnyEnabledKey()
 
@@ -521,7 +555,41 @@ class ScientificAiEngine(
             error("هیچ کلید API فعالی در استخر تنظیم نشده است. لطفاً در تنظیمات حداقل یک کلید Gemini API وارد و فعال کنید.")
         }
 
-        val signature = checkpointStore.computeSignature(docs, outputLanguage)
+        val signature = checkpointStore.computeSignature(
+            docs = docs,
+            outputLanguage = settings.deckLanguage,
+            contentLevel = settings.contentLevel,
+            writingStyle = settings.writingStyle
+        )
+
+        if (!forceRefresh) {
+            checkpointStore.loadCachedOutline(signature)?.let { cached ->
+                onProgress(
+                    AnalysisProgressUpdate(
+                        stage = "آماده برای بازنویسی و ساخت اسلاید (بازیابی از حافظه سریع • ${cached.sections.size} سرفصل)",
+                        completedUnits = 1,
+                        totalUnits = 1,
+                        currentModel = cfg.primaryModel,
+                        estimatedRemainingSec = 0,
+                        logMessage = "ساختار علمی از حافظه کش برای سند و تنظیمات فعلی بازیابی شد (${cached.sections.size} سرفصل، ${cached.terminology.size} اصطلاح)."
+                    )
+                )
+                onPartialOutline(cached, 1, 1)
+                return@withContext cached
+            }
+        }
+
+        onProgress(
+            AnalysisProgressUpdate(
+                stage = "در حال خواندن متن و گروه‌بندی منطقی صفحات...",
+                completedUnits = 0,
+                totalUnits = 1,
+                currentModel = cfg.primaryModel,
+                logMessage = "در حال خواندن متن و بخش‌بندی هوشمند اسناد (${docs.size} فایل)..."
+            )
+        )
+
+        val units = buildAnalysisUnits(docs, settings, cfg.activePreset)
         val existing = checkpointStore.load(projectId, signature)
         val completedMap = existing?.completedUnits?.toMutableMap() ?: linkedMapOf()
         val checkpointMutex = Mutex()
@@ -554,9 +622,9 @@ class ScientificAiEngine(
         onProgress(
             AnalysisProgressUpdate(
                 stage = if (completedMap.isNotEmpty()) {
-                    "ادامه خودکار از صفحه ${completedMap.size + 1} از ${units.size}"
+                    "استخراج ساختار و سرفصل‌ها (ادامه از بخش ${completedMap.size + 1} از ${units.size})"
                 } else {
-                    "آماده‌سازی ${units.size} بخش/صفحه (${cfg.primaryModel})"
+                    "استخراج ساختار و سرفصل‌ها (${units.size} بسته تحلیلی • ${cfg.primaryModel})"
                 },
                 completedUnits = completedMap.size,
                 totalUnits = units.size,
@@ -565,9 +633,9 @@ class ScientificAiEngine(
                 totalRetries = 0,
                 estimatedRemainingSec = computeEtaSec(completedMap.size),
                 logMessage = if (completedMap.isNotEmpty()) {
-                    "بازیابی Checkpoint: ${completedMap.size} صفحه قبلی حفظ شد؛ پردازش ${pendingUnits.size} صفحه باقیمانده..."
+                    "بازیابی Checkpoint: ${completedMap.size} بسته قبلی حفظ شد؛ تحلیل ${pendingUnits.size} بسته باقیمانده..."
                 } else {
-                    "شروع تحلیل با مدل ${cfg.primaryModel}، حالت ${cfg.keySelectionMode.titleFa} و هم‌زمانی ${concurrency}x"
+                    "شروع استخراج ساختار علمی (${units.size} بسته بهینه، ${cfg.primaryModel}، هم‌زمانی ${concurrency}x)"
                 }
             )
         )
@@ -586,19 +654,24 @@ class ScientificAiEngine(
                                 val inlineImages = mutableListOf<GeminiRestClient.InlineImage>()
                                 val fbBitmaps = mutableListOf<Bitmap>()
                                 val workersNow = activeWorkers.incrementAndGet()
+                                val multiImage = unit.imagePaths.size > 1
                                 try {
-                                    if (unit.imagePath != null) {
+                                    if (unit.imagePaths.isNotEmpty()) {
                                         if (usingPool) {
-                                            val opt = documentProcessor.optimizeImageForUploadBytes(
-                                                unit.imagePath,
-                                                maxDim = 1024,
-                                                maxBytes = 200_000
-                                            )
-                                            if (opt != null) {
-                                                inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
+                                            unit.imagePaths.forEach { path ->
+                                                val opt = documentProcessor.optimizeImageForUploadBytes(
+                                                    path,
+                                                    maxDim = if (multiImage) 920 else 1024,
+                                                    maxBytes = if (multiImage) 135_000 else 200_000
+                                                )
+                                                if (opt != null) {
+                                                    inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
+                                                }
                                             }
                                         } else {
-                                            documentProcessor.loadScaledBitmap(unit.imagePath, 960)?.let { fbBitmaps += it }
+                                            unit.imagePaths.take(2).forEach { path ->
+                                                documentProcessor.loadScaledBitmap(path, 900)?.let { fbBitmaps += it }
+                                            }
                                         }
                                     }
 
@@ -606,7 +679,7 @@ class ScientificAiEngine(
                                     val doneBefore = completedCounter.get()
                                     onProgress(
                                         AnalysisProgressUpdate(
-                                            stage = "در حال پردازش ${unit.label}",
+                                            stage = "استخراج ساختار و سرفصل‌ها • ${unit.label}",
                                             completedUnits = doneBefore,
                                             totalUnits = units.size,
                                             currentModel = latestModelName.get(),
@@ -628,6 +701,7 @@ class ScientificAiEngine(
                                         firebaseSchema = AiSchemasAndParsers.outlineSchema,
                                         requestLabel = unit.label,
                                         preferIdleKeys = concurrency > 1,
+                                        minTimeoutMs = if (multiImage) 38_000 else 32_000,
                                         onKeyAssigned = { keyLabel, modelUsed ->
                                             latestKeyLabel.set(keyLabel)
                                             latestModelName.set(modelUsed)
@@ -635,7 +709,7 @@ class ScientificAiEngine(
                                             val doneCur = completedCounter.get()
                                             onProgress(
                                                 AnalysisProgressUpdate(
-                                                    stage = "در حال پردازش ${unit.label}",
+                                                    stage = "استخراج ساختار و سرفصل‌ها • ${unit.label}",
                                                     completedUnits = doneCur,
                                                     totalUnits = units.size,
                                                     currentModel = modelUsed,
@@ -657,7 +731,7 @@ class ScientificAiEngine(
                                             val doneCur = completedCounter.get()
                                             onProgress(
                                                 AnalysisProgressUpdate(
-                                                    stage = "پردازش ${unit.label}",
+                                                    stage = "استخراج ساختار • ${unit.label}",
                                                     completedUnits = doneCur,
                                                     totalUnits = units.size,
                                                     currentModel = latestModelName.get(),
@@ -694,7 +768,7 @@ class ScientificAiEngine(
 
                                     onProgress(
                                         AnalysisProgressUpdate(
-                                            stage = "تکمیل ${unit.label} ($doneNow از ${units.size})",
+                                            stage = "تکمیل استخراج ${unit.label} ($doneNow از ${units.size})",
                                             completedUnits = doneNow,
                                             totalUnits = units.size,
                                             currentModel = latestModelName.get(),
@@ -703,7 +777,7 @@ class ScientificAiEngine(
                                             activeWorkersCount = (activeWorkers.get() - 1).coerceAtLeast(0),
                                             totalRetries = totalRetriesCounter.get(),
                                             estimatedRemainingSec = computeEtaSec(doneNow),
-                                            logMessage = "صفحه/بخش ذخیره شد: ${unit.label} ($doneNow/${units.size})"
+                                            logMessage = "ساختار ${unit.label} با ${parsedUnit.sections.size} سرفصل استخراج شد ($doneNow/${units.size})"
                                         )
                                     )
                                 } finally {
@@ -723,10 +797,11 @@ class ScientificAiEngine(
 
         val orderedFinal = units.mapNotNull { completedMap[it.index] }
         val merged = AiSchemasAndParsers.mergePartialOutlines(orderedFinal, fallbackTitle)
+        checkpointStore.saveCachedOutline(signature, merged)
         checkpointStore.clear(projectId)
         onProgress(
             AnalysisProgressUpdate(
-                stage = "تکمیل استخراج ساختار علمی",
+                stage = "آماده برای بازنویسی و ساخت اسلاید (${merged.sections.size} سرفصل علمی)",
                 completedUnits = units.size,
                 totalUnits = units.size,
                 currentModel = latestModelName.get(),
@@ -734,7 +809,7 @@ class ScientificAiEngine(
                 activeWorkersCount = 0,
                 totalRetries = totalRetriesCounter.get(),
                 estimatedRemainingSec = 0,
-                logMessage = "تحلیل کامل شد (${units.size} بخش، ${merged.sections.size} سرفصل، ${merged.terminology.size} اصطلاح)"
+                logMessage = "تحلیل کامل شد (${units.size} بسته، ${merged.sections.size} سرفصل منسجم، ${merged.terminology.size} اصطلاح تخصصی)"
             )
         )
         merged
@@ -742,17 +817,43 @@ class ScientificAiEngine(
 
     private fun buildAnalysisUnits(
         docs: List<UploadedDocItem>,
-        outputLanguage: DeckLanguage
+        settings: ProjectSettings,
+        preset: EnginePreset?
     ): List<AnalysisWorkUnit> {
+        val detailGuide = when (settings.contentLevel) {
+            ContentLevel.CONCISE -> "Concise overview: extract high-level major headings and core concepts (2-3 cohesive sections per chunk)."
+            ContentLevel.STANDARD -> "Standard academic outline: extract logically grouped sections with key concepts, mechanisms, and key terms."
+            ContentLevel.DETAILED -> "Detailed scientific outline: preserve sub-processes, experimental/clinical conditions, equations, and definitions."
+            ContentLevel.VERY_DETAILED -> "Comprehensive syllabus-grade outline: extract full hierarchical headings, multi-step mechanisms, formulas, tables, and precise terminology."
+        }
+        val styleGuide = when (settings.writingStyle) {
+            WritingStyle.ACADEMIC -> "Formal university academic tone."
+            WritingStyle.EDUCATIONAL -> "Clear pedagogical textbook explanation tone."
+            WritingStyle.CONCISE_NOTES -> "High-yield structured study-notes tone."
+            WritingStyle.EXAM_ORIENTED -> "Exam-focused precision highlighting testable distinctions, definitions, and processes."
+        }
+        val langGuide = when (settings.deckLanguage) {
+            DeckLanguage.PERSIAN -> "Write headings, summaries, and explanations in natural academic Persian (RTL). Keep universal Latin/English scientific symbols accurate."
+            DeckLanguage.ENGLISH -> "Write headings, summaries, and explanations in formal academic English."
+            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write natural academic Persian (RTL) explanations with bilingual scientific terms formatted cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem)."
+        }
+
         val rulesHeader = buildString {
-            appendLine("You are HIRADIA Scientific Document Analyzer.")
-            appendLine("CRITICAL SCIENTIFIC ACCURACY RULES:")
-            appendLine("1. Never invent scientific facts, references, organs, or numbers.")
-            appendLine("2. Preserve scientific names, Latin terminology, chemical/math formulas, units, and classifications verbatim.")
-            appendLine("3. Mark unclear or low-contrast scanned passages with isUncertain=true and explain in uncertaintyNote.")
-            appendLine("4. Preserve exact page numbers and source references in pageRef.")
-            appendLine("5. Do NOT discard diagrams, tables, or key equations.")
-            appendLine("Output language preference: ${outputLanguage.name} (provide Persian explanations when Persian or Bilingual, always keep English + Latin terms).")
+            appendLine("You are HIRADIA Scientific Document Architect.")
+            appendLine("GOAL: Produce clean, logically grouped ACADEMIC SECTIONS/TOPICS (NOT fragmented single-word glossary stubs).")
+            appendLine("RULES:")
+            appendLine("1. Group related paragraphs/pages into coherent academic headings in 'sections[]', each with a concise 1-2 sentence academic summary in 'subtitle', structured 'keyConcepts', 'processes', 'equationsOrTables', and 'pageRef'.")
+            appendLine("2. Put vocabulary/definitions in 'terminology[]' (persian, english, latin, definition) — do NOT emit individual vocabulary terms as separate sections.")
+            appendLine("3. Never fabricate facts, citations, formulas, or numbers. Mark genuinely unreadable scans with isUncertain=true.")
+            appendLine("4. Content Depth: $detailGuide")
+            appendLine("5. Writing Style: $styleGuide")
+            appendLine("6. Language: $langGuide")
+        }
+
+        val pagesPerUnit = when {
+            !apiKeyPool.hasAnyEnabledKey() -> 1
+            preset == EnginePreset.HIGH_SPEED -> 3
+            else -> 2
         }
 
         val pageUnits = mutableListOf<AnalysisWorkUnit>()
@@ -761,40 +862,48 @@ class ScientificAiEngine(
         docs.forEach { doc ->
             if (doc.pageImagePaths.isNotEmpty() && apiKeyPool.hasAnyEnabledKey()) {
                 val pages = doc.pageImagePaths.take(DocumentProcessor.MAX_PDF_RENDER_PAGES)
-                pages.forEachIndexed { pageIdx, imgPath ->
+                val grouped = pages.chunked(pagesPerUnit)
+                var pageCursor = 1
+                grouped.forEach { imgGroup ->
                     unitCounter++
-                    val snippetHint = doc.pageSnippets.getOrNull(pageIdx).orEmpty()
+                    val startPage = pageCursor
+                    val endPage = pageCursor + imgGroup.size - 1
+                    pageCursor = endPage + 1
+                    val rangeLabel = if (startPage == endPage) "ص $startPage" else "ص $startPage-$endPage"
                     val prompt = buildString {
                         appendLine(rulesHeader)
-                        appendLine("Analyze THIS SINGLE PAGE/VISUAL (${pageIdx + 1} of ${doc.pageCount}) from '${doc.name}' (${doc.format.label}).")
-                        if (snippetHint.isNotBlank()) appendLine("Page snippet hint: $snippetHint")
+                        appendLine("Analyze pages $startPage..$endPage of ${doc.pageCount} from '${doc.name}' (${doc.format.label}) together as a continuous scientific segment.")
                         if (doc.format.label != "PDF" && doc.extractedText.isNotBlank()) {
-                            appendLine("Document text context excerpt:\n${doc.extractedText.take(4500)}")
+                            appendLine("Text excerpt:\n${doc.extractedText.take(4500)}")
                         }
                         if (doc.qualityWarning != null) appendLine("Quality note: ${doc.qualityWarning}")
                     }
                     pageUnits += AnalysisWorkUnit(
                         index = unitCounter,
-                        label = "${doc.name.take(16)} • ص ${pageIdx + 1}",
+                        label = "${doc.name.take(14)} • $rangeLabel",
                         promptText = prompt,
-                        imagePath = imgPath
+                        imagePaths = imgGroup
                     )
                 }
             } else {
-                val chunks = doc.extractedText.ifBlank { "Document ${doc.name}" }.chunked(7000).take(30)
+                val chunks = splitTextOnParagraphs(
+                    text = doc.extractedText.ifBlank { "Document ${doc.name}" },
+                    maxChunkChars = 9_500,
+                    maxChunks = 24
+                )
                 chunks.forEachIndexed { cIdx, chunk ->
                     unitCounter++
                     val prompt = buildString {
                         appendLine(rulesHeader)
-                        appendLine("=== SOURCE DOCUMENT: ${doc.name} (${doc.format.label}, part ${cIdx + 1}/${chunks.size}, ${doc.pageCount} pages) ===")
+                        appendLine("=== SOURCE: ${doc.name} (${doc.format.label}, part ${cIdx + 1}/${chunks.size}, ${doc.pageCount} pages) ===")
                         appendLine(chunk)
                         if (doc.qualityWarning != null) appendLine("Quality warning: ${doc.qualityWarning}")
                     }
                     pageUnits += AnalysisWorkUnit(
                         index = unitCounter,
-                        label = "${doc.name.take(16)} • بخش ${cIdx + 1}",
+                        label = "${doc.name.take(14)} • بخش ${cIdx + 1}/${chunks.size}",
                         promptText = prompt,
-                        imagePath = if (cIdx == 0) doc.pageImagePaths.firstOrNull() else null
+                        imagePaths = if (cIdx == 0) doc.pageImagePaths.take(1) else emptyList()
                     )
                 }
             }
@@ -811,65 +920,308 @@ class ScientificAiEngine(
         }
     }
 
-    suspend fun generateSlidesFromOutline(
+    private fun splitTextOnParagraphs(text: String, maxChunkChars: Int, maxChunks: Int): List<String> {
+        val clean = text.trim()
+        if (clean.length <= maxChunkChars) return listOf(clean)
+        val paragraphs = clean.split(Regex("\n{2,}"))
+        val chunks = mutableListOf<String>()
+        val current = StringBuilder()
+        for (p in paragraphs) {
+            val trimmed = p.trim()
+            if (trimmed.isEmpty()) continue
+            if (trimmed.length > maxChunkChars) {
+                if (current.isNotEmpty()) {
+                    chunks += current.toString().trim()
+                    current.clear()
+                }
+                chunks.addAll(trimmed.chunked(maxChunkChars))
+                continue
+            }
+            if (current.length + trimmed.length + 2 > maxChunkChars && current.isNotEmpty()) {
+                chunks += current.toString().trim()
+                current.clear()
+            }
+            if (current.isNotEmpty()) current.append("\n\n")
+            current.append(trimmed)
+        }
+        if (current.isNotEmpty()) chunks += current.toString().trim()
+        return chunks.take(maxChunks)
+    }
+
+    private fun computeDeckCacheKey(
         outline: ScientificOutline,
         settings: ProjectSettings,
         docs: List<UploadedDocItem>
-    ): List<SlideItem> = withContext(Dispatchers.IO) {
-        val activeSections = outline.sections.filter { it.included }
-        val targetSlideHint = when {
+    ): String {
+        val raw = buildString {
+            append(outline.mainSubject).append('|')
+            append(outline.detectedDiscipline).append('|')
+            outline.sections.filter { it.included }.forEach { s ->
+                append(s.id).append(':').append(s.title).append(':').append(s.keyConcepts.joinToString(",")).append(';')
+            }
+            append(settings.contentLevel.name).append('|')
+            append(settings.writingStyle.name).append('|')
+            append(settings.deckLanguage.name).append('|')
+            append(settings.slideCountMode.name).append('|')
+            append(settings.customSlideCount).append('|')
+            append(settings.includeObjectives).append('|')
+            append(settings.includeComparisonTables).append('|')
+            append(settings.includeFlowcharts).append('|')
+            append(settings.includeSummary).append('|')
+            append(settings.includeGlossary).append('|')
+            append(settings.includeLatinTerms).append('|')
+            append(docs.joinToString(",") { "${it.id}:${it.pageCount}" })
+        }
+        return raw.hashCode().toString()
+    }
+
+    suspend fun generateSlidesFromOutline(
+        outline: ScientificOutline,
+        settings: ProjectSettings,
+        docs: List<UploadedDocItem>,
+        sectionIdsFilter: Set<String>? = null,
+        forceRefresh: Boolean = false,
+        onProgress: (SlideGenerationProgress) -> Unit = {},
+        onBatchSlidesReady: suspend (orderedSlidesSoFar: List<SlideItem>, completedBatches: Int, totalBatches: Int) -> Unit = { _, _, _ -> }
+    ): SlideGenerationResult = withContext(Dispatchers.IO) {
+        val allIncluded = outline.sections.filter { it.included }
+        val activeSections = if (sectionIdsFilter != null) {
+            allIncluded.filter { it.id in sectionIdsFilter }
+        } else {
+            allIncluded
+        }
+        if (activeSections.isEmpty()) {
+            return@withContext SlideGenerationResult(slides = emptyList())
+        }
+
+        val cacheKey = computeDeckCacheKey(outline, settings, docs)
+        if (!forceRefresh && sectionIdsFilter == null) {
+            deckCache[cacheKey]?.let { cachedSlides ->
+                onProgress(
+                    SlideGenerationProgress(
+                        stageFa = "بازیابی فوری ${cachedSlides.size} اسلاید از حافظه کش",
+                        stageEn = "Loaded ${cachedSlides.size} cached slides",
+                        completedBatches = 1,
+                        totalBatches = 1,
+                        generatedSlidesCount = cachedSlides.size
+                    )
+                )
+                onBatchSlidesReady(cachedSlides, 1, 1)
+                return@withContext SlideGenerationResult(slides = cachedSlides, fromCache = true)
+            }
+        }
+
+        val cfg = apiKeyPool.executionConfig.value
+        val sectionsPerBatch = when {
+            settings.contentLevel == ContentLevel.VERY_DETAILED || settings.contentLevel == ContentLevel.DETAILED -> 2
+            cfg.activePreset == EnginePreset.HIGH_SPEED -> 3
+            else -> 2
+        }.coerceIn(1, 3)
+
+        val totalTargetSlides = when {
             settings.slideCountMode.targetCount > 0 -> settings.slideCountMode.targetCount
-            settings.customSlideCount > 0 -> settings.customSlideCount
-            else -> (activeSections.size + 4).coerceIn(6, 20)
+            settings.customSlideCount > 0 && settings.slideCountMode.name == "CUSTOM" -> settings.customSlideCount
+            else -> (activeSections.size + if (settings.includeObjectives) 2 else 1 + if (settings.includeSummary || settings.includeGlossary) 1 else 0).coerceIn(4, 24)
         }
 
-        val promptText = buildString {
-            appendLine("You are HIRADIA Scientific Rewriting & Slide Architecture Engine.")
-            appendLine("Transform the verified outline into approximately $targetSlideHint structured academic slides.")
-            appendLine("REWRITING REQUIREMENTS:")
-            appendLine("- Writing mode: ${settings.writingStyle.name}. Content depth: ${settings.contentLevel.name}.")
-            appendLine("- Language: ${settings.deckLanguage.name}.")
-            appendLine("- For key scientific terms in Persian/Bilingual mode, format as: فارسی (English / Latin), e.g., مریستم رأسی (Apical Meristem).")
-            appendLine("- Never fabricate scientific facts, data, or citations. Keep strict fidelity to the outline & source.")
-            appendLine("- Include objectives slide=${settings.includeObjectives}, comparison tables=${settings.includeComparisonTables}, process steps=${settings.includeFlowcharts}, summary=${settings.includeSummary}, glossary=${settings.includeGlossary}, page numbers=${settings.includePageNumbers}, Latin terms=${settings.includeLatinTerms}.")
-            appendLine("- Keep bullets concise and scannable (max 5 bullets per slide) to prevent slide text overflow.")
-            appendLine("- For diagram-heavy sections, populate imagePrompt and imageCaption.")
-            appendLine()
-            appendLine("MAIN SUBJECT: ${outline.mainSubject} (${outline.detectedDiscipline})")
-            appendLine("SUMMARY: ${outline.summary}")
-            appendLine("OBJECTIVES: ${outline.learningObjectives.joinToString("; ")}")
-            appendLine("SECTIONS:")
-            activeSections.forEachIndexed { idx, s ->
-                appendLine("${idx + 1}. ${s.title} [p.${s.pageRef}] - Concepts: ${s.keyConcepts.joinToString(", ")} | Processes: ${s.processes.joinToString(" -> ")} | Tables/Eq: ${s.equationsOrTables.joinToString("; ")} | Visual: ${s.visualCue} | Uncertain: ${s.isUncertain} (${s.uncertaintyNote})")
-            }
-            appendLine("TERMINOLOGY:")
-            outline.terminology.take(35).forEach { t ->
-                appendLine("- ${t.persian} | ${t.english} | ${t.latin}: ${t.definition}")
-            }
-            appendLine("SOURCE REFERENCES: ${outline.sourceReferences.joinToString("; ")}")
+        val sectionGroups = activeSections.chunked(sectionsPerBatch)
+        val batches = sectionGroups.mapIndexed { idx, group ->
+            val isFirst = idx == 0 && sectionIdsFilter == null
+            val isLast = idx == sectionGroups.lastIndex && sectionIdsFilter == null
+            val ratio = group.size.toFloat() / activeSections.size.toFloat()
+            val batchSlideTarget = ((totalTargetSlides * ratio).toInt())
+                .coerceAtLeast(group.size + (if (isFirst) 1 else 0))
+                .coerceAtMost(7)
+            SlideBatchSpec(
+                batchIndex = idx,
+                sections = group,
+                includeIntro = isFirst,
+                includeOutro = isLast,
+                targetSlideCount = batchSlideTarget
+            )
         }
 
-        val jsonStr = executeJsonWithPoolOrFirebase(
-            promptText = promptText,
-            restSchema = AiSchemasAndParsers.restDeckSchema(),
-            firebaseSchema = AiSchemasAndParsers.deckSchema
-        )
-        if (jsonStr.isBlank()) error("Gemini returned an empty slide deck.")
-        val rawSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
+        val usingPool = apiKeyPool.hasAnyEnabledKey()
+        val concurrency = if (usingPool) {
+            apiKeyPool.activeConcurrencyLimit().coerceIn(1, batches.size.coerceAtLeast(1))
+        } else 1
+        val semaphore = Semaphore(concurrency)
+        val batchResults = sortedMapOf<Int, List<SlideItem>>()
+        val failedSectionIds = mutableListOf<String>()
+        val failedSectionTitles = mutableListOf<String>()
+        val failureReasons = mutableListOf<String>()
+        val mergeMutex = Mutex()
+        val completedBatches = AtomicInteger(0)
         val sourceImages = docs.flatMap { it.pageImagePaths }
 
-        rawSlides.mapIndexed { idx, slide ->
-            val matchedOriginal = if (sourceImages.isNotEmpty() &&
-                (slide.layoutType == SlideLayoutType.DIAGRAM_FOCUS || slide.imagePrompt.isNotBlank())
-            ) {
-                sourceImages[idx % sourceImages.size]
-            } else null
-
-            slide.copy(
-                index = idx,
-                originalImagePath = matchedOriginal,
-                imagePath = if (settings.imageStrategy.name == "PRESERVE_ORIGINAL") matchedOriginal else null
+        onProgress(
+            SlideGenerationProgress(
+                stageFa = "در حال بازنویسی علمی و ساخت اسلایدها (${batches.size} بسته موازی)...",
+                stageEn = "Rewriting scientific content across ${batches.size} batch(es)...",
+                completedBatches = 0,
+                totalBatches = batches.size,
+                generatedSlidesCount = 0
             )
+        )
+
+        coroutineScope {
+            batches.map { batch ->
+                async(Dispatchers.IO) {
+                    semaphore.withPermit {
+                        currentCoroutineContext().ensureActive()
+                        val promptText = buildSlideBatchPrompt(outline, settings, batch, batches.size)
+                        try {
+                            val jsonStr = executeJsonWithPoolOrFirebase(
+                                promptText = promptText,
+                                restSchema = AiSchemasAndParsers.restDeckSchema(),
+                                firebaseSchema = AiSchemasAndParsers.deckSchema,
+                                requestLabel = "Slides ${batch.batchIndex + 1}/${batches.size}",
+                                preferIdleKeys = concurrency > 1,
+                                minTimeoutMs = 45_000,
+                                onLog = { msg ->
+                                    eventLogger.log(AiEventSeverity.INFO, "SlideBuilder", msg)
+                                }
+                            )
+                            if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
+                            val parsedSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
+                            if (parsedSlides.isEmpty()) error("خروجی اسلاید قابل خواندن نبود.")
+
+                            val orderedSoFar = mergeMutex.withLock {
+                                batchResults[batch.batchIndex] = parsedSlides
+                                attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
+                            }
+                            val doneCount = completedBatches.incrementAndGet()
+                            onProgress(
+                                SlideGenerationProgress(
+                                    stageFa = "بسته ${doneCount} از ${batches.size} آماده شد (${orderedSoFar.size} اسلاید در استودیو)",
+                                    stageEn = "Batch $doneCount/${batches.size} ready (${orderedSoFar.size} slides)",
+                                    completedBatches = doneCount,
+                                    totalBatches = batches.size,
+                                    generatedSlidesCount = orderedSoFar.size
+                                )
+                            )
+                            onBatchSlidesReady(orderedSoFar, doneCount, batches.size)
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            val cleanErr = sanitizeSensitiveMessage(
+                                (e as? RecoverableAnalysisException)?.userMessage ?: e.localizedMessage,
+                                150
+                            ).ifBlank { "خطا در بازنویسی این بخش" }
+                            eventLogger.log(
+                                AiEventSeverity.ERROR,
+                                "SlideBuilder",
+                                "بسته اسلاید ${batch.batchIndex + 1} با خطا مواجه شد: $cleanErr",
+                                e
+                            )
+                            mergeMutex.withLock {
+                                batch.sections.forEach { sec ->
+                                    failedSectionIds += sec.id
+                                    failedSectionTitles += sec.title
+                                }
+                                failureReasons += cleanErr
+                            }
+                        }
+                    }
+                }
+            }.awaitAll()
+        }
+
+        val finalSlides = mergeMutex.withLock {
+            attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
+        }
+        if (sectionIdsFilter == null && failedSectionIds.isEmpty() && finalSlides.isNotEmpty()) {
+            deckCache[cacheKey] = finalSlides
+        }
+
+        SlideGenerationResult(
+            slides = finalSlides,
+            failedSectionIds = failedSectionIds.distinct(),
+            failedSectionTitles = failedSectionTitles.distinct(),
+            errorSummary = failureReasons.distinct().firstOrNull()
+        )
+    }
+
+    private fun attachSourceImagesAndIndex(
+        slides: List<SlideItem>,
+        settings: ProjectSettings,
+        sourceImages: List<String>
+    ): List<SlideItem> = slides.mapIndexed { idx, slide ->
+        val matchedOriginal = if (sourceImages.isNotEmpty() &&
+            (slide.layoutType == SlideLayoutType.DIAGRAM_FOCUS || slide.imagePrompt.isNotBlank())
+        ) {
+            sourceImages[idx % sourceImages.size]
+        } else null
+
+        slide.copy(
+            index = idx,
+            originalImagePath = slide.originalImagePath ?: matchedOriginal,
+            imagePath = slide.imagePath ?: if (settings.imageStrategy.name == "PRESERVE_ORIGINAL") matchedOriginal else null
+        )
+    }
+
+    private fun buildSlideBatchPrompt(
+        outline: ScientificOutline,
+        settings: ProjectSettings,
+        batch: SlideBatchSpec,
+        totalBatches: Int
+    ): String = buildString {
+        val depthRule = when (settings.contentLevel) {
+            ContentLevel.CONCISE -> "Concise high-impact bullets (3-4 short bullets per slide, short 1-sentence bodyParagraph)."
+            ContentLevel.STANDARD -> "Balanced academic slide density (4 bullets max + crisp explanatory bodyParagraph)."
+            ContentLevel.DETAILED -> "Detailed scientific slide density (4-5 information-rich bullets + thorough bodyParagraph & speakerNotes)."
+            ContentLevel.VERY_DETAILED -> "Comprehensive academic presentation + rich speakerNotes preserving equations, caveats, and mechanisms."
+        }
+        val langRule = when (settings.deckLanguage) {
+            DeckLanguage.PERSIAN -> "Write ALL slide titles, subtitles, bullets, bodyParagraph, processSteps, and speakerNotes in natural academic Persian (RTL). Keep chemical/math formulas accurate."
+            DeckLanguage.ENGLISH -> "Write ALL slide content in formal academic English (LTR)."
+            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write natural academic Persian (RTL) prose and format key scientific terms cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem)."
+        }
+
+        appendLine("You are HIRADIA Scientific Rewriting & Slide Architecture Engine.")
+        appendLine("Generate ~${batch.targetSlideCount} structured JSON slides for Batch ${batch.batchIndex + 1}/$totalBatches.")
+        appendLine("STRICT REQUIREMENTS:")
+        appendLine("- Return valid JSON matching schema {\"slides\": [...]} ONLY.")
+        appendLine("- Writing mode: ${settings.writingStyle.name}. Depth: $depthRule")
+        appendLine("- Language: $langRule")
+        appendLine("- Never fabricate scientific facts, numbers, or citations. Preserve sourcePageRef cleanly.")
+        appendLine("- Avoid text overflow: max 5 concise bullets per slide.")
+        appendLine("- Use layoutType variety: CONCEPT_EXPLANATION, PROCESS_STEPS (when processes exist), COMPARISON_TABLE (if includeComparisonTables=${settings.includeComparisonTables} and comparison data exists), DIAGRAM_FOCUS (when visualCue is rich).")
+        if (batch.includeIntro) {
+            appendLine("- Start with 1 TITLE_COVER slide for '${outline.mainSubject}' (${outline.detectedDiscipline}).")
+            if (settings.includeObjectives && outline.learningObjectives.isNotEmpty()) {
+                appendLine("- Include 1 OBJECTIVES slide covering: ${outline.learningObjectives.take(5).joinToString("; ")}.")
+            }
+        }
+        if (batch.includeOutro) {
+            if (settings.includeSummary) {
+                appendLine("- End with 1 SUMMARY_TAKEAWAYS slide synthesizing core conclusions.")
+            }
+            if (settings.includeGlossary && outline.terminology.isNotEmpty()) {
+                appendLine("- Include 1 GLOSSARY_REFERENCES slide with key bilingual terms and references.")
+            }
+        }
+        appendLine()
+        appendLine("SUBJECT: ${outline.mainSubject} (${outline.detectedDiscipline})")
+        if (outline.summary.isNotBlank()) appendLine("OVERVIEW: ${outline.summary.take(500)}")
+        appendLine("SECTIONS FOR THIS BATCH:")
+        batch.sections.forEachIndexed { idx, s ->
+            appendLine("${idx + 1}. ${s.title} [p.${s.pageRef}]")
+            if (s.subtitle.isNotBlank()) appendLine("   Summary: ${s.subtitle}")
+            if (s.keyConcepts.isNotEmpty()) appendLine("   Key Concepts: ${s.keyConcepts.joinToString(", ")}")
+            if (s.processes.isNotEmpty()) appendLine("   Processes: ${s.processes.joinToString(" -> ")}")
+            if (s.equationsOrTables.isNotEmpty()) appendLine("   Tables/Equations: ${s.equationsOrTables.joinToString("; ")}")
+            if (s.visualCue.isNotBlank()) appendLine("   Visual Cue: ${s.visualCue}")
+            if (s.isUncertain && s.uncertaintyNote.isNotBlank()) appendLine("   Uncertain Note: ${s.uncertaintyNote}")
+        }
+        if (outline.terminology.isNotEmpty()) {
+            appendLine("KEY TERMINOLOGY:")
+            outline.terminology.take(if (batch.includeOutro) 20 else 12).forEach { t ->
+                appendLine("- ${t.persian} | ${t.english}${if (t.latin.isNotBlank()) " | ${t.latin}" else ""}: ${t.definition.take(120)}")
+            }
+        }
+        if (batch.includeOutro && settings.includeReferences && outline.sourceReferences.isNotEmpty()) {
+            appendLine("SOURCE REFERENCES: ${outline.sourceReferences.joinToString("; ")}")
         }
     }
 
@@ -881,7 +1233,7 @@ class ScientificAiEngine(
     ): SlideItem = withContext(Dispatchers.IO) {
         val promptText = buildString {
             appendLine("Regenerate ONLY this single academic slide without altering facts or inventing data.")
-            appendLine("Language: ${settings.deckLanguage.name}. Writing mode: ${settings.writingStyle.name}.")
+            appendLine("Language: ${settings.deckLanguage.name}. Writing mode: ${settings.writingStyle.name}. Depth: ${settings.contentLevel.name}.")
             appendLine("User instruction: ${instruction.ifBlank { "Improve academic clarity, structure, and scientific precision." }}")
             appendLine("Current slide title: ${slide.title}")
             appendLine("Current subtitle: ${slide.subtitle}")
@@ -894,10 +1246,12 @@ class ScientificAiEngine(
         val jsonStr = executeJsonWithPoolOrFirebase(
             promptText = promptText,
             restSchema = AiSchemasAndParsers.restSingleSlideSchema(),
-            firebaseSchema = AiSchemasAndParsers.singleSlideSchema
+            firebaseSchema = AiSchemasAndParsers.singleSlideSchema,
+            minTimeoutMs = 40_000
         )
-        if (jsonStr.isBlank()) error("Gemini returned empty content while regenerating slide.")
-        AiSchemasAndParsers.parseSingleSlideObject(JSONObject(jsonStr), slide.index).copy(
+        if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
+        val repairedObj = AiSchemasAndParsers.extractAndRepairJsonObject(jsonStr)
+        AiSchemasAndParsers.parseSingleSlideObject(repairedObj, slide.index).copy(
             id = slide.id,
             imagePath = slide.imagePath,
             originalImagePath = slide.originalImagePath,
@@ -1059,7 +1413,8 @@ class ScientificAiEngine(
         val aiReport = executeJsonWithPoolOrFirebase(
             promptText = promptText,
             restSchema = AiSchemasAndParsers.restQcSchema(),
-            firebaseSchema = AiSchemasAndParsers.qcSchema
+            firebaseSchema = AiSchemasAndParsers.qcSchema,
+            minTimeoutMs = 38_000
         )
         val parsedAi = if (aiReport.isNotBlank()) AiSchemasAndParsers.parseQcJson(aiReport) else QualityControlReport()
         QualityControlReport(

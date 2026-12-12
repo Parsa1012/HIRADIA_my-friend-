@@ -86,7 +86,9 @@ fun UploadAndOutlineScreen(
     onUpdateSection: (OutlineSection) -> Unit,
     onAddSection: () -> Unit,
     onRemoveSection: (String) -> Unit,
-    onGenerateDeck: () -> Unit
+    onGenerateDeck: () -> Unit,
+    failedSlideSectionCount: Int = 0,
+    onRetryFailedSections: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     var previewDoc by remember { mutableStateOf<UploadedDocItem?>(null) }
@@ -324,6 +326,15 @@ fun UploadAndOutlineScreen(
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error)
                                 }
                             }
+                            if (section.subtitle.isNotBlank()) {
+                                Text(
+                                    text = section.subtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 OutlinedTextField(
                                     value = section.pageRef,
@@ -337,7 +348,7 @@ fun UploadAndOutlineScreen(
                                     onValueChange = { raw ->
                                         onUpdateSection(section.copy(keyConcepts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
                                     },
-                                    label = { Text("Concepts") },
+                                    label = { Text(if (uiLanguage == UiLanguage.FA) "مفاهیم کلیدی" else "Concepts") },
                                     modifier = Modifier.weight(0.65f)
                                 )
                             }
@@ -384,6 +395,19 @@ fun UploadAndOutlineScreen(
                                     Text(term.definition, style = MaterialTheme.typography.bodySmall)
                                 }
                             }
+                        }
+                    }
+                }
+
+                if (failedSlideSectionCount > 0) {
+                    item {
+                        FilledTonalButton(
+                            onClick = onRetryFailedSections,
+                            modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("retry_failed_sections_button")
+                        ) {
+                            Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = ScientificWarning)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("${strings.retryFailedSections} ($failedSlideSectionCount)")
                         }
                     }
                 }

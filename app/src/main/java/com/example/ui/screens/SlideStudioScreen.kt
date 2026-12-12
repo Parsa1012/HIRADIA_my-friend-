@@ -92,7 +92,9 @@ fun SlideStudioScreen(
     onRegenerateSlide: (Int, String) -> Unit,
     onGenerateIllustration: (Int, String) -> Unit,
     onEnhanceDiagram: (Int) -> Unit,
-    onUseOriginalImage: (Int) -> Unit
+    onUseOriginalImage: (Int) -> Unit,
+    failedSlideSectionCount: Int = 0,
+    onRetryFailedSections: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isFa = uiLanguage == UiLanguage.FA
@@ -148,6 +150,36 @@ fun SlideStudioScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            if (failedSlideSectionCount > 0) {
+                item {
+                    Surface(
+                        color = com.example.ui.theme.ScientificWarningBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, com.example.ui.theme.ScientificWarning.copy(alpha = 0.45f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (isFa) "$failedSlideSectionCount بخش در تولید اخیر کامل نشد" else "$failedSlideSectionCount section(s) failed in last run",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = com.example.ui.theme.ScientificWarning,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onRetryFailedSections,
+                                modifier = Modifier.testTag("studio_retry_failed_sections_button")
+                            ) {
+                                Text(strings.retryFailedSections)
+                            }
+                        }
+                    }
+                }
+            }
+
             // Toolbar: Undo, Redo, Add, Move, Delete
             item {
                 Row(

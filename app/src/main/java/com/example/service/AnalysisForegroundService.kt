@@ -299,6 +299,7 @@ class AnalysisForegroundService : Service() {
                             docs = curProj.documents,
                             outputLanguage = curProj.settings.deckLanguage,
                             checkpointStore = app.checkpointStore,
+                            settings = curProj.settings,
                             onProgress = { upd ->
                                 lastBatchInnerRetries = upd.totalRetries
                                 val sum = keyPool.currentSummary()
