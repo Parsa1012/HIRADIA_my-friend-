@@ -6,6 +6,7 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.HiradiaApplication
+import com.example.ai.sanitizeSensitiveMessage
 import com.example.export.PdfExporter
 import com.example.export.PptxExporter
 import com.example.localization.UiLanguage
@@ -27,14 +28,20 @@ import com.example.service.AnalysisLiveStatus
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val TAG = "HiradiaViewModel"
 
@@ -84,6 +91,9 @@ class HiradiaViewModel @JvmOverloads constructor(
     private val _taskState = MutableStateFlow<TaskUiState>(TaskUiState.Idle)
     val taskState: StateFlow<TaskUiState> = _taskState.asStateFlow()
 
+    private val _isTestingAllKeys = MutableStateFlow(false)
+    val isTestingAllKeys: StateFlow<Boolean> = _isTestingAllKeys.asStateFlow()
+
     private val undoStack = ArrayDeque<List<SlideItem>>()
     private val redoStack = ArrayDeque<List<SlideItem>>()
 
@@ -115,14 +125,20 @@ class HiradiaViewModel @JvmOverloads constructor(
         analysisCoordinator.update {
             it.copy(
                 activeKeysCount = summary.readyCount,
-                coolingKeysCount = summary.cooldownCount
+                coolingKeysCount = summary.cooldownCount,
+                exhaustedKeysCount = summary.quotaExhaustedCount
             )
         }
     }
 
     private fun appendLiveLog(message: String) {
         val summary = apiKeyPool.currentSummary()
-        analysisCoordinator.appendLog(message, summary.readyCount, summary.cooldownCount)
+        analysisCoordinator.appendLog(
+            sanitizeSensitiveMessage(message),
+            summary.readyCount,
+            summary.cooldownCount,
+            summary.quotaExhaustedCount
+        )
     }
 
     fun applyEnginePreset(preset: EnginePreset) {
@@ -152,16 +168,28 @@ class HiradiaViewModel @JvmOverloads constructor(
 
     fun addApiKeys(rawInput: String, customLabel: String = "") {
         viewModelScope.launch {
-            val count = apiKeyPool.addKeys(rawInput, customLabel)
+            val report = apiKeyPool.addKeysDetailed(rawInput, customLabel)
             refreshPoolCountsInStatus()
-            if (count > 0) {
-                appendLiveLog("افزودن $count کلید API جدید به استخر")
-                _taskState.value = TaskUiState.Success(
-                    if (uiLanguage.value == UiLanguage.FA) "$count کلید API با امنیت ذخیره شد." else "Saved $count API key(s) securely."
+            val isFa = uiLanguage.value == UiLanguage.FA
+            if (report.addedCount > 0) {
+                val extra = buildList {
+                    if (report.duplicateCount > 0) add(if (isFa) "${report.duplicateCount} تکراری نادیده گرفته شد" else "${report.duplicateCount} duplicate(s) skipped")
+                    if (report.invalidCount > 0) add(if (isFa) "${report.invalidCount} نامعتبر" else "${report.invalidCount} invalid")
+                }.joinToString(" • ")
+                val msg = if (isFa) {
+                    "${report.addedCount} کلید API با امنیت ذخیره شد" + if (extra.isNotBlank()) " ($extra)." else "."
+                } else {
+                    "Saved ${report.addedCount} API key(s) securely" + if (extra.isNotBlank()) " ($extra)." else "."
+                }
+                appendLiveLog("افزودن ${report.addedCount} کلید API جدید به استخر")
+                _taskState.value = TaskUiState.Success(msg)
+            } else if (report.duplicateCount > 0) {
+                _taskState.value = TaskUiState.Error(
+                    if (isFa) "این کلید(ها) قبلاً در استخر ثبت شده‌اند (تکراری)." else "Key(s) already exist in the pool (duplicate)."
                 )
             } else {
                 _taskState.value = TaskUiState.Error(
-                    if (uiLanguage.value == UiLanguage.FA) "کلید معتبری یافت نشد (حداقل ۱۶ کاراکتر)." else "No valid new API key found (min 16 chars)."
+                    if (isFa) "کلید معتبری یافت نشد (حداقل ۱۶ کاراکتر بدون فاصله)." else "No valid new API key found (min 16 chars)."
                 )
             }
         }
@@ -172,6 +200,10 @@ class HiradiaViewModel @JvmOverloads constructor(
             if (apiKeyPool.updateKey(id, newLabel, newKey, newPriority)) {
                 refreshPoolCountsInStatus()
                 appendLiveLog("به‌روزرسانی کلید و اولویت ($newPriority)")
+            } else {
+                _taskState.value = TaskUiState.Error(
+                    if (uiLanguage.value == UiLanguage.FA) "کلید نامعتبر یا تکراری است." else "API key is invalid or duplicates an existing entry."
+                )
             }
         }
     }
@@ -217,11 +249,61 @@ class HiradiaViewModel @JvmOverloads constructor(
                 appendLiveLog("تست ${target.label} (${target.maskedKey()}) با $testModel موفق بود")
                 _taskState.value = TaskUiState.Success("${target.label}: $msg")
             }.onFailure { err ->
-                val reason = err.localizedMessage ?: "Test failed"
+                val reason = sanitizeSensitiveMessage(err.localizedMessage, 140).ifBlank { "Test failed" }
                 apiKeyPool.recordTestResult(id, false, reason)
                 refreshPoolCountsInStatus()
                 appendLiveLog("تست ${target.label} (${target.maskedKey()}) ناموفق: $reason")
                 _taskState.value = TaskUiState.Error("${target.label}: $reason")
+            }
+        }
+    }
+
+    fun testAllApiKeys() {
+        if (_isTestingAllKeys.value) return
+        val targets = apiKeys.value.filter { it.isEnabled }.ifEmpty { apiKeys.value }
+        if (targets.isEmpty()) return
+        val testModel = executionConfig.value.primaryModel
+        viewModelScope.launch {
+            _isTestingAllKeys.value = true
+            val okCount = AtomicInteger(0)
+            val failCount = AtomicInteger(0)
+            val sem = Semaphore(3)
+            try {
+                coroutineScope {
+                    targets.map { entry ->
+                        async {
+                            sem.withPermit {
+                                apiKeyPool.setKeyTesting(entry.id)
+                                val result = restClient.validateApiKey(entry.apiKey, testModel)
+                                result.onSuccess { msg ->
+                                    okCount.incrementAndGet()
+                                    apiKeyPool.recordTestResult(entry.id, true, msg)
+                                    appendLiveLog("تست ${entry.label} (${entry.maskedKey()}) موفق بود")
+                                }.onFailure { err ->
+                                    failCount.incrementAndGet()
+                                    val reason = sanitizeSensitiveMessage(err.localizedMessage, 140).ifBlank { "Test failed" }
+                                    apiKeyPool.recordTestResult(entry.id, false, reason)
+                                    appendLiveLog("تست ${entry.label} (${entry.maskedKey()}) ناموفق: $reason")
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                refreshPoolCountsInStatus()
+                val ok = okCount.get()
+                val fail = failCount.get()
+                val summaryMsg = if (uiLanguage.value == UiLanguage.FA) {
+                    "تست همه کلیدها ($testModel): $ok سالم، $fail نامعتبر"
+                } else {
+                    "Batch key test ($testModel): $ok healthy, $fail invalid"
+                }
+                if (fail == 0) {
+                    _taskState.value = TaskUiState.Success(summaryMsg)
+                } else {
+                    _taskState.value = TaskUiState.Error(summaryMsg)
+                }
+            } finally {
+                _isTestingAllKeys.value = false
             }
         }
     }
@@ -243,22 +325,47 @@ class HiradiaViewModel @JvmOverloads constructor(
         _taskState.value = TaskUiState.Idle
     }
 
+    fun pauseScientificAnalysis() {
+        AnalysisForegroundService.requestPause(getApplication())
+        viewModelScope.launch {
+            apiKeyPool.releaseAllInFlight()
+            refreshPoolCountsInStatus()
+        }
+    }
+
+    fun resumeScientificAnalysis() {
+        val targetProjectId = analysisStatus.value.projectId.ifBlank { _currentProject.value.id }
+        if (targetProjectId == _currentProject.value.id) {
+            analyzeDocuments()
+        } else if (targetProjectId.isNotBlank()) {
+            AnalysisForegroundService.resumeProject(getApplication(), targetProjectId)
+        }
+    }
+
     fun cancelActiveTask() {
         activeJob?.cancel()
         activeJob = null
         AnalysisForegroundService.requestCancel(getApplication())
+        viewModelScope.launch {
+            apiKeyPool.releaseAllInFlight()
+            refreshPoolCountsInStatus()
+        }
         val sum = apiKeyPool.currentSummary()
         analysisCoordinator.update {
             it.copy(
                 isRunning = false,
                 isPausedRetrying = false,
-                stage = if (uiLanguage.value == UiLanguage.FA) "لغو شد (آماده ادامه یا تحلیل مجدد)" else "Cancelled (ready to resume)",
+                isPausedByUser = false,
+                activeWorkersCount = 0,
+                estimatedRemainingSec = null,
+                stage = if (uiLanguage.value == UiLanguage.FA) "لغو شد" else "Cancelled",
                 activeKeysCount = sum.readyCount,
                 coolingKeysCount = sum.cooldownCount,
+                exhaustedKeysCount = sum.quotaExhaustedCount,
                 lastError = null
             )
         }
-        appendLiveLog("عملیات توسط کاربر لغو شد — دکمه تحلیل آماده استفاده است.")
+        appendLiveLog("عملیات توسط کاربر لغو شد.")
         _taskState.value = TaskUiState.Idle
     }
 
@@ -454,7 +561,9 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Slide generation failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Slide generation failed.")
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "Slide generation failed." }
+                )
             }
         }
     }
@@ -548,7 +657,9 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Single slide regeneration failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Failed to regenerate slide.")
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "Failed to regenerate slide." }
+                )
             }
         }
     }
@@ -579,7 +690,9 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Image generation failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Image generation failed.")
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "Image generation failed." }
+                )
             }
         }
     }
@@ -612,7 +725,9 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Diagram enhancement failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Diagram enhancement failed.")
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "Diagram enhancement failed." }
+                )
             }
         }
     }
@@ -645,7 +760,9 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "QC audit failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "Quality Control failed.")
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "Quality Control failed." }
+                )
             }
         }
     }

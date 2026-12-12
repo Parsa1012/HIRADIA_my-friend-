@@ -79,6 +79,8 @@ fun UploadAndOutlineScreen(
     onPickFiles: () -> Unit,
     onRemoveDoc: (String) -> Unit,
     onAnalyzeDocuments: () -> Unit,
+    onPauseAnalysis: () -> Unit = {},
+    onResumeAnalysis: () -> Unit = {},
     onCancelAnalysis: () -> Unit,
     onOpenApiKeysSettings: () -> Unit,
     onUpdateSection: (OutlineSection) -> Unit,
@@ -205,7 +207,10 @@ fun UploadAndOutlineScreen(
                 LiveAnalysisStatusCard(
                     status = analysisStatus,
                     uiLanguage = uiLanguage,
-                    onManageKeysClick = onOpenApiKeysSettings
+                    onManageKeysClick = onOpenApiKeysSettings,
+                    onPauseClick = onPauseAnalysis,
+                    onResumeClick = onResumeAnalysis,
+                    onCancelClick = onCancelAnalysis
                 )
             }
 
@@ -215,15 +220,25 @@ fun UploadAndOutlineScreen(
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Button(
-                        onClick = onAnalyzeDocuments,
-                        enabled = project.documents.isNotEmpty(),
+                        onClick = if (analysisStatus.isPausedByUser) onResumeAnalysis else onAnalyzeDocuments,
+                        enabled = project.documents.isNotEmpty() && !analysisStatus.isRunning,
                         modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("analyze_documents_button")
                     ) {
                         Icon(Icons.Rounded.Science, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.analyzeDocumentBtn)
+                        Text(
+                            if (analysisStatus.isPausedByUser) strings.resumeOperation else strings.analyzeDocumentBtn
+                        )
                     }
                     if (analysisStatus.isRunning) {
+                        FilledTonalButton(
+                            onClick = onPauseAnalysis,
+                            modifier = Modifier.heightIn(min = 52.dp).testTag("pause_analysis_inline_button")
+                        ) {
+                            Text(strings.pauseOperation)
+                        }
+                    }
+                    if (analysisStatus.isRunning || analysisStatus.isPausedByUser) {
                         OutlinedButton(
                             onClick = onCancelAnalysis,
                             modifier = Modifier.heightIn(min = 52.dp).testTag("cancel_analysis_inline_button")

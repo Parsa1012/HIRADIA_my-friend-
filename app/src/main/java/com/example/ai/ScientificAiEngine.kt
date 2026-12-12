@@ -31,6 +31,7 @@ import com.google.firebase.ai.type.generationConfig
 import com.google.firebase.ai.type.thinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -52,6 +53,7 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 private const val PRIMARY_TIMEOUT_MS = 32_000L
 private const val FALLBACK_TIMEOUT_MS = 42_000L
@@ -70,6 +72,10 @@ data class AnalysisProgressUpdate(
     val totalUnits: Int,
     val currentModel: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
     val currentPageLabel: String = "",
+    val currentKeyLabel: String = "",
+    val activeWorkersCount: Int = 0,
+    val totalRetries: Int = 0,
+    val estimatedRemainingSec: Int? = null,
     val logMessage: String? = null,
     val circuitState: CircuitState = CircuitState.CLOSED,
     val circuitFailures: Int = 0,
@@ -141,10 +147,19 @@ class ScientificAiEngine(
         restSchema: JSONObject,
         firebaseSchema: Schema,
         requestLabel: String = "JSON",
+        preferIdleKeys: Boolean = false,
+        onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
+        onRetry: () -> Unit = {},
         onLog: (String) -> Unit = {}
     ): String {
         if (apiKeyPool.hasAnyEnabledKey()) {
-            return executeViaKeyPool(requestLabel = requestLabel, onLog = onLog) { apiKey, keyId, modelName, timeoutMs ->
+            return executeViaKeyPool(
+                requestLabel = requestLabel,
+                preferIdleKeys = preferIdleKeys,
+                onKeyAssigned = onKeyAssigned,
+                onRetry = onRetry,
+                onLog = onLog
+            ) { apiKey, keyId, modelName, timeoutMs ->
                 restClient.generateJson(
                     apiKey = apiKey,
                     modelName = modelName,
@@ -166,6 +181,7 @@ class ScientificAiEngine(
         val primaryModel = chain.first()
         val fallbackModel = chain.getOrElse(1) { GeminiModelCatalog.DEFAULT_TEXT_MODEL }
 
+        onKeyAssigned("Firebase AI", primaryModel)
         onLog("مسیر پشتیبان Firebase با مدل $primaryModel")
         val primary = firebaseStructuredModel(firebaseSchema, primaryModel, ThinkingLevel.LOW)
         val fallback = firebaseStructuredModel(firebaseSchema, fallbackModel, ThinkingLevel.MINIMAL)
@@ -179,6 +195,8 @@ class ScientificAiEngine(
             }
         } catch (e: TimeoutCancellationException) {
             currentCoroutineContext().ensureActive()
+            onRetry()
+            onKeyAssigned("Firebase AI", fallbackModel)
             onLog("تاخیر در مدل اصلی؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
@@ -187,6 +205,8 @@ class ScientificAiEngine(
             throw e
         } catch (e: Exception) {
             if (!isTransientFirebaseFailure(e)) throw e
+            onRetry()
+            onKeyAssigned("Firebase AI", fallbackModel)
             onLog("خطای موقت؛ سوییچ به مدل جایگزین معتبر $fallbackModel...")
             withTimeout(FALLBACK_TIMEOUT_MS) {
                 buildString { fallback.generateContentStream(promptContent).collect { append(it.text.orEmpty()) } }
@@ -196,6 +216,9 @@ class ScientificAiEngine(
 
     private suspend fun <T> executeViaKeyPool(
         requestLabel: String = "Task",
+        preferIdleKeys: Boolean = true,
+        onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
+        onRetry: () -> Unit = {},
         onLog: (String) -> Unit,
         block: suspend (apiKey: String, keyId: String, modelName: String, timeoutMs: Int) -> T
     ): T {
@@ -223,11 +246,12 @@ class ScientificAiEngine(
 
             var keyEntry = apiKeyPool.acquireKey(
                 excludedIds = triedKeysInRound,
-                mode = cfg.keySelectionMode
+                mode = cfg.keySelectionMode,
+                preferIdleKeys = preferIdleKeys
             )
 
             if (keyEntry == null) {
-                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size && triedKeysInRound.isNotEmpty()) {
+                if (modelIdx + 1 < modelChain.size && triedKeysInRound.isNotEmpty()) {
                     modelIdx++
                     triedKeysInRound.clear()
                     val nextModel = modelChain[modelIdx]
@@ -237,7 +261,7 @@ class ScientificAiEngine(
                         "سوییچ به مدل جایگزین معتبر: $nextModel",
                         onLiveLine = onLog
                     )
-                    keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
+                    keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode, preferIdleKeys = preferIdleKeys)
                 } else {
                     val waitMs = apiKeyPool.earliestCooldownRemainingMs()
                     if (waitMs in 1L..15_000L) {
@@ -250,7 +274,7 @@ class ScientificAiEngine(
                         )
                         delay(waitMs + 250L)
                         triedKeysInRound.clear()
-                        keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
+                        keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode, preferIdleKeys = preferIdleKeys)
                     }
                 }
             }
@@ -282,24 +306,30 @@ class ScientificAiEngine(
                 )
             }
 
-            // Staggered delayed queue prevents simultaneous bursts at the server
-            requestQueue.awaitTurn(
-                minSpacingMs = cfg.requestSpacingMs,
-                label = "$requestLabel • ${keyEntry.label}",
-                onLiveLine = onLog
-            )
-
             val modelForCall = modelChain[modelIdx]
+            onKeyAssigned("${keyEntry.label} (${keyEntry.maskedKey()})", modelForCall)
+
+            var keySettled = false
             try {
+                // Staggered delayed queue prevents simultaneous bursts at the server
+                requestQueue.awaitTurn(
+                    minSpacingMs = cfg.requestSpacingMs,
+                    label = "$requestLabel • ${keyEntry.label}",
+                    onLiveLine = onLog
+                )
+
                 val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, cfg.requestTimeoutMs)
                 apiKeyPool.markSuccess(keyEntry.id)
+                keySettled = true
                 circuitBreaker.recordSuccess { line -> onLog(line) }
                 return result
             } catch (e: CancellationException) {
                 throw e
             } catch (e: QuotaExhaustedException) {
                 lastException = e
+                onRetry()
                 apiKeyPool.markQuotaExhausted(keyEntry.id, e.resetDelayMs, e.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
@@ -313,7 +343,9 @@ class ScientificAiEngine(
                 delay(retryWaitMs)
             } catch (e: RateLimitException) {
                 lastException = e
+                onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, e.retryAfterMs, e.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 14_000L)
@@ -327,7 +359,9 @@ class ScientificAiEngine(
                 delay(retryWaitMs)
             } catch (e: KeyAuthenticationException) {
                 lastException = e
+                onRetry()
                 apiKeyPool.markInvalid(keyEntry.id, e.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
@@ -341,9 +375,11 @@ class ScientificAiEngine(
                 delay(retryWaitMs)
             } catch (e: ModelNotFoundException) {
                 lastException = e
+                onRetry()
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
                 if (modelIdx + 1 < modelChain.size) {
                     modelIdx++
+                    triedKeysInRound.clear()
                     eventLogger.log(
                         AiEventSeverity.WARN,
                         "ModelRouter",
@@ -358,24 +394,29 @@ class ScientificAiEngine(
                 delay(retryWaitMs)
             } catch (e: UpstreamServerException) {
                 lastException = e
+                onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
-                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
+                if ((cfg.switchModelOnTransientError || triedKeysInRound.size >= enabledCount) && modelIdx + 1 < modelChain.size) {
                     modelIdx++
+                    if (triedKeysInRound.size >= enabledCount) triedKeysInRound.clear()
                 }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
                 eventLogger.log(
                     AiEventSeverity.ERROR,
                     "UpstreamServer",
-                    "خطای سرور ${e.statusCode} در ${keyEntry.label} ← مکث ${retryWaitMs / 1000.0}s و چرخش به کلید سالم بعدی",
+                    "خطای سرور ${e.statusCode} در ${keyEntry.label} ← مکث ${retryWaitMs / 1000.0}s و چرخش به کلید/مدل سالم بعدی",
                     e,
                     onLog
                 )
                 delay(retryWaitMs)
             } catch (e: NetworkTimeoutException) {
                 lastException = e
+                onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 18_000L, e.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
@@ -403,7 +444,9 @@ class ScientificAiEngine(
             } catch (e: SocketTimeoutException) {
                 val timeoutEx = NetworkTimeoutException(cfg.requestTimeoutMs, e.localizedMessage ?: "Socket timeout", e)
                 lastException = timeoutEx
+                onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 18_000L, timeoutEx.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(timeoutEx) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
@@ -423,7 +466,9 @@ class ScientificAiEngine(
             } catch (e: IOException) {
                 val ioEx = NetworkConnectivityException(e.localizedMessage ?: "I/O error", e)
                 lastException = ioEx
+                onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 12_000L, ioEx.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(ioEx) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
@@ -431,19 +476,29 @@ class ScientificAiEngine(
                 delay(retryWaitMs)
             } catch (e: Exception) {
                 lastException = e
-                val wrapped = UpstreamServerException(500, e.localizedMessage ?: "Unexpected error", e)
+                onRetry()
+                val wrapped = UpstreamServerException(500, sanitizeSensitiveMessage(e.localizedMessage, 140).ifBlank { "Unexpected error" }, e)
                 apiKeyPool.markCooldown(keyEntry.id, 10_000L, wrapped.userMessageFa)
+                keySettled = true
                 circuitBreaker.recordFailure(wrapped) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 10_000L)
                 eventLogger.log(AiEventSeverity.ERROR, "Engine", wrapped.userMessageFa, e, onLog)
                 delay(retryWaitMs)
+            } finally {
+                if (!keySettled) {
+                    withContext(NonCancellable) {
+                        apiKeyPool.releaseKey(keyEntry.id)
+                    }
+                }
             }
         }
 
         val lastCode = (lastException as? HiradiaAiException)?.errorCode
+        val cleanFallback = sanitizeSensitiveMessage(lastException?.localizedMessage, 180)
+            .ifBlank { "همه کلیدها موقتاً پاسخ ندادند؛ ادامه خودکار انجام می‌شود." }
         throw RecoverableAnalysisException(
-            userMessage = lastException?.localizedMessage ?: "همه کلیدها موقتاً پاسخ ندادند؛ ادامه خودکار انجام می‌شود.",
+            userMessage = cleanFallback,
             suggestedDelayMs = 10_000L,
             exceptionType = lastCode,
             cause = lastException
@@ -474,6 +529,23 @@ class ScientificAiEngine(
 
         val pendingUnits = units.filter { it.index !in completedMap.keys }
         val completedCounter = AtomicInteger(completedMap.size)
+        val activeWorkers = AtomicInteger(0)
+        val totalRetriesCounter = AtomicInteger(0)
+        val sessionStartedAtMs = System.currentTimeMillis()
+        val sessionInitialDone = completedMap.size
+        val latestKeyLabel = AtomicReference("")
+        val latestModelName = AtomicReference(cfg.primaryModel)
+
+        fun computeEtaSec(doneTotal: Int): Int? {
+            val remaining = (units.size - doneTotal).coerceAtLeast(0)
+            if (remaining == 0) return 0
+            val doneInSession = doneTotal - sessionInitialDone
+            if (doneInSession <= 0) return null
+            val elapsedMs = (System.currentTimeMillis() - sessionStartedAtMs).coerceAtLeast(1_000L)
+            val msPerUnit = elapsedMs.toDouble() / doneInSession.toDouble()
+            return ((msPerUnit * remaining) / 1000.0).toInt().coerceAtLeast(1)
+        }
+
         val concurrency = if (usingPool) {
             apiKeyPool.activeConcurrencyLimit().coerceIn(1, pendingUnits.size.coerceAtLeast(1))
         } else 1
@@ -489,6 +561,9 @@ class ScientificAiEngine(
                 completedUnits = completedMap.size,
                 totalUnits = units.size,
                 currentModel = cfg.primaryModel,
+                activeWorkersCount = 0,
+                totalRetries = 0,
+                estimatedRemainingSec = computeEtaSec(completedMap.size),
                 logMessage = if (completedMap.isNotEmpty()) {
                     "بازیابی Checkpoint: ${completedMap.size} صفحه قبلی حفظ شد؛ پردازش ${pendingUnits.size} صفحه باقیمانده..."
                 } else {
@@ -510,6 +585,7 @@ class ScientificAiEngine(
                                 currentCoroutineContext().ensureActive()
                                 val inlineImages = mutableListOf<GeminiRestClient.InlineImage>()
                                 val fbBitmaps = mutableListOf<Bitmap>()
+                                val workersNow = activeWorkers.incrementAndGet()
                                 try {
                                     if (unit.imagePath != null) {
                                         if (usingPool) {
@@ -527,13 +603,18 @@ class ScientificAiEngine(
                                     }
 
                                     val cb = circuitBreaker.snapshot.value
+                                    val doneBefore = completedCounter.get()
                                     onProgress(
                                         AnalysisProgressUpdate(
                                             stage = "در حال پردازش ${unit.label}",
-                                            completedUnits = completedCounter.get(),
+                                            completedUnits = doneBefore,
                                             totalUnits = units.size,
-                                            currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                            currentModel = latestModelName.get(),
                                             currentPageLabel = unit.label,
+                                            currentKeyLabel = latestKeyLabel.get(),
+                                            activeWorkersCount = workersNow,
+                                            totalRetries = totalRetriesCounter.get(),
+                                            estimatedRemainingSec = computeEtaSec(doneBefore),
                                             circuitState = cb.state,
                                             circuitFailures = cb.consecutiveFailures
                                         )
@@ -546,15 +627,45 @@ class ScientificAiEngine(
                                         restSchema = AiSchemasAndParsers.restOutlineSchema(),
                                         firebaseSchema = AiSchemasAndParsers.outlineSchema,
                                         requestLabel = unit.label,
+                                        preferIdleKeys = concurrency > 1,
+                                        onKeyAssigned = { keyLabel, modelUsed ->
+                                            latestKeyLabel.set(keyLabel)
+                                            latestModelName.set(modelUsed)
+                                            val curCb = circuitBreaker.snapshot.value
+                                            val doneCur = completedCounter.get()
+                                            onProgress(
+                                                AnalysisProgressUpdate(
+                                                    stage = "در حال پردازش ${unit.label}",
+                                                    completedUnits = doneCur,
+                                                    totalUnits = units.size,
+                                                    currentModel = modelUsed,
+                                                    currentPageLabel = unit.label,
+                                                    currentKeyLabel = keyLabel,
+                                                    activeWorkersCount = activeWorkers.get(),
+                                                    totalRetries = totalRetriesCounter.get(),
+                                                    estimatedRemainingSec = computeEtaSec(doneCur),
+                                                    circuitState = curCb.state,
+                                                    circuitFailures = curCb.consecutiveFailures
+                                                )
+                                            )
+                                        },
+                                        onRetry = {
+                                            totalRetriesCounter.incrementAndGet()
+                                        },
                                         onLog = { msg ->
                                             val curCb = circuitBreaker.snapshot.value
+                                            val doneCur = completedCounter.get()
                                             onProgress(
                                                 AnalysisProgressUpdate(
                                                     stage = "پردازش ${unit.label}",
-                                                    completedUnits = completedCounter.get(),
+                                                    completedUnits = doneCur,
                                                     totalUnits = units.size,
-                                                    currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                                    currentModel = latestModelName.get(),
                                                     currentPageLabel = unit.label,
+                                                    currentKeyLabel = latestKeyLabel.get(),
+                                                    activeWorkersCount = activeWorkers.get(),
+                                                    totalRetries = totalRetriesCounter.get(),
+                                                    estimatedRemainingSec = computeEtaSec(doneCur),
                                                     logMessage = msg,
                                                     circuitState = curCb.state,
                                                     circuitFailures = curCb.consecutiveFailures
@@ -586,12 +697,17 @@ class ScientificAiEngine(
                                             stage = "تکمیل ${unit.label} ($doneNow از ${units.size})",
                                             completedUnits = doneNow,
                                             totalUnits = units.size,
-                                            currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                                            currentModel = latestModelName.get(),
                                             currentPageLabel = unit.label,
+                                            currentKeyLabel = latestKeyLabel.get(),
+                                            activeWorkersCount = (activeWorkers.get() - 1).coerceAtLeast(0),
+                                            totalRetries = totalRetriesCounter.get(),
+                                            estimatedRemainingSec = computeEtaSec(doneNow),
                                             logMessage = "صفحه/بخش ذخیره شد: ${unit.label} ($doneNow/${units.size})"
                                         )
                                     )
                                 } finally {
+                                    activeWorkers.decrementAndGet()
                                     fbBitmaps.forEach { it.recycle() }
                                 }
                             }
@@ -613,7 +729,11 @@ class ScientificAiEngine(
                 stage = "تکمیل استخراج ساختار علمی",
                 completedUnits = units.size,
                 totalUnits = units.size,
-                currentModel = apiKeyPool.executionConfig.value.primaryModel,
+                currentModel = latestModelName.get(),
+                currentKeyLabel = latestKeyLabel.get(),
+                activeWorkersCount = 0,
+                totalRetries = totalRetriesCounter.get(),
+                estimatedRemainingSec = 0,
                 logMessage = "تحلیل کامل شد (${units.size} بخش، ${merged.sections.size} سرفصل، ${merged.terminology.size} اصطلاح)"
             )
         )

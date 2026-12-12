@@ -94,6 +94,9 @@ data class AppStrings(
     val apiKeyPoolSubtitle: String,
     val addApiKeysAction: String,
     val testKeyAction: String,
+    val testAllKeysAction: String,
+    val pauseOperation: String,
+    val resumeOperation: String,
     val clearCooldownsAction: String,
     val liveStatusTitle: String
 )
@@ -185,6 +188,9 @@ val PersianStrings = AppStrings(
     apiKeyPoolSubtitle = "اولویت‌بندی، تست و چرخش خودکار کلیدها برای پردازش تا ۷۰ صفحه و ازسرگیری خودکار در خطای ۴۲۹ یا قطعی.",
     addApiKeysAction = "افزودن کلید(ها)",
     testKeyAction = "تست کلید",
+    testAllKeysAction = "تست همه کلیدها",
+    pauseOperation = "مکث",
+    resumeOperation = "ادامه تحلیل",
     clearCooldownsAction = "پاک‌کردن خنک‌سازی",
     liveStatusTitle = "وضعیت زنده تحلیل و استخر کلیدها"
 )
@@ -276,6 +282,9 @@ val EnglishStrings = AppStrings(
     apiKeyPoolSubtitle = "Add one or multiple Gemini API keys for parallel PDF analysis and automatic 429 cooldown failover.",
     addApiKeysAction = "Add API Key(s)",
     testKeyAction = "Test Key",
+    testAllKeysAction = "Test All Keys",
+    pauseOperation = "Pause",
+    resumeOperation = "Resume",
     clearCooldownsAction = "Reset Cooldowns",
     liveStatusTitle = "Live Analysis & Key Pool Status"
 )

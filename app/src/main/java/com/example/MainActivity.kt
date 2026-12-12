@@ -35,6 +35,8 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Speed
@@ -145,6 +147,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
     val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
     val executionConfig by viewModel.executionConfig.collectAsStateWithLifecycle()
+    val isTestingAllKeys by viewModel.isTestingAllKeys.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
 
@@ -272,6 +275,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                     TopToolbarAnalysisProgressStrip(
                         status = analysisStatus,
                         onOpenAnalyze = { navigateTo(HiradiaRoutes.ANALYZE) },
+                        onPause = { viewModel.pauseScientificAnalysis() },
+                        onResume = { viewModel.resumeScientificAnalysis() },
                         onCancel = { viewModel.cancelActiveTask() }
                     )
                 }
@@ -371,6 +376,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onPickFiles = launchDocumentPicker,
                                     onRemoveDoc = { viewModel.removeDocument(it) },
                                     onAnalyzeDocuments = startAnalysisWithNotifPerm,
+                                    onPauseAnalysis = { viewModel.pauseScientificAnalysis() },
+                                    onResumeAnalysis = { viewModel.resumeScientificAnalysis() },
                                     onCancelAnalysis = { viewModel.cancelActiveTask() },
                                     onOpenApiKeysSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
                                     onUpdateSection = { viewModel.updateOutlineSection(it) },
@@ -390,6 +397,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     darkMode = darkMode,
                                     apiKeys = apiKeys,
                                     executionConfig = executionConfig,
+                                    isTestingAllKeys = isTestingAllKeys,
                                     onUpdateSettings = { viewModel.updateSettings(it) },
                                     onToggleUiLanguage = { viewModel.toggleUiLanguage() },
                                     onToggleDarkMode = { viewModel.setDarkMode(it) },
@@ -402,6 +410,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onToggleApiKey = { id, en -> viewModel.toggleApiKey(id, en) },
                                     onRemoveApiKey = { viewModel.removeApiKey(it) },
                                     onTestApiKey = { viewModel.testApiKey(it) },
+                                    onTestAllApiKeys = { viewModel.testAllApiKeys() },
                                     onClearCooldowns = { viewModel.clearKeyCooldowns() }
                                 )
                             }
@@ -462,11 +471,14 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
 private fun TopToolbarAnalysisProgressStrip(
     status: AnalysisLiveStatus,
     onOpenAnalyze: () -> Unit,
+    onPause: () -> Unit,
+    onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
-    AnimatedVisibility(visible = status.isRunning) {
+    AnimatedVisibility(visible = status.isRunning || status.isPausedByUser) {
         Surface(
-            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+            color = if (status.isPausedByUser) MaterialTheme.colorScheme.surfaceVariant
+            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable { onOpenAnalyze() }
@@ -480,9 +492,13 @@ private fun TopToolbarAnalysisProgressStrip(
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
                         Icon(
-                            imageVector = if (status.isPausedRetrying) Icons.Rounded.Autorenew else Icons.Rounded.Speed,
+                            imageVector = when {
+                                status.isPausedRetrying -> Icons.Rounded.Autorenew
+                                status.isPausedByUser -> Icons.Rounded.Pause
+                                else -> Icons.Rounded.Speed
+                            },
                             contentDescription = null,
-                            tint = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary,
+                            tint = if (status.isPausedRetrying || status.isPausedByUser) ScientificWarning else MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
@@ -494,8 +510,11 @@ private fun TopToolbarAnalysisProgressStrip(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            val etaPart = status.estimatedRemainingSec?.takeIf { status.isRunning && it > 0 }?.let { " • ~${it}s" }.orEmpty()
+                            val workerPart = if (status.activeWorkersCount > 0) " • ${status.activeWorkersCount}x" else ""
+                            val keyPart = if (status.currentKeyLabel.isNotBlank()) " • ${status.currentKeyLabel}" else ""
                             Text(
-                                text = "${status.currentModel} • ${status.activeKeysCount} کلید آماده",
+                                text = "${status.currentModel}$workerPart$keyPart$etaPart",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 maxLines = 1,
@@ -503,13 +522,34 @@ private fun TopToolbarAnalysisProgressStrip(
                             )
                         }
                     }
-                    IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
-                        Icon(
-                            imageVector = Icons.Rounded.Cancel,
-                            contentDescription = "Cancel",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (status.isRunning) {
+                            IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Pause,
+                                    contentDescription = "Pause",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        } else if (status.isPausedByUser) {
+                            IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                                Icon(
+                                    imageVector = Icons.Rounded.PlayArrow,
+                                    contentDescription = "Resume",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                            Icon(
+                                imageVector = Icons.Rounded.Cancel,
+                                contentDescription = "Cancel",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
                 if (status.totalUnits > 0) {

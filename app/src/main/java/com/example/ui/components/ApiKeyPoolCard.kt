@@ -21,12 +21,16 @@ import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Key
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
+import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -81,12 +85,14 @@ fun ApiKeyPoolSection(
     apiKeys: List<ApiKeyEntry>,
     activeModelName: String,
     uiLanguage: UiLanguage,
+    isTestingAllKeys: Boolean = false,
     onAddKeys: (rawInput: String, label: String) -> Unit,
     onUpdateKey: (id: String, label: String, key: String, priority: Int) -> Unit,
     onMovePriority: (id: String, delta: Int) -> Unit,
     onToggleKey: (id: String, enabled: Boolean) -> Unit,
     onRemoveKey: (id: String) -> Unit,
     onTestKey: (id: String) -> Unit,
+    onTestAllKeys: () -> Unit = {},
     onClearCooldowns: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -97,16 +103,17 @@ fun ApiKeyPoolSection(
     var editingEntry by remember { mutableStateOf<ApiKeyEntry?>(null) }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    val hasCoolingKeys = apiKeys.any { it.isEnabled && it.cooldownUntilMs > nowMs }
-    LaunchedEffect(hasCoolingKeys, apiKeys) {
+    val hasCoolingOrQuotaKeys = apiKeys.any { it.isEnabled && (it.cooldownUntilMs > nowMs || it.quotaResetAtMs > nowMs) }
+    LaunchedEffect(hasCoolingOrQuotaKeys, apiKeys) {
         nowMs = System.currentTimeMillis()
-        while (apiKeys.any { it.isEnabled && it.cooldownUntilMs > nowMs }) {
+        while (apiKeys.any { it.isEnabled && (it.cooldownUntilMs > nowMs || it.quotaResetAtMs > nowMs) }) {
             delay(1000L)
             nowMs = System.currentTimeMillis()
         }
     }
 
     val readyCount = apiKeys.count { it.isAvailableAt(nowMs) }
+    val inUseCount = apiKeys.count { it.isEnabled && (it.inFlightCount > 0 || it.status == ApiKeyStatus.ACTIVE) }
     val cooldownCount = apiKeys.count { it.isEnabled && it.cooldownUntilMs > nowMs }
     val exhaustedCount = apiKeys.count { it.isEnabled && it.isQuotaSaturated(nowMs) }
 
@@ -127,7 +134,7 @@ fun ApiKeyPoolSection(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(strings.apiKeyPoolTitle, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
                 }
-                if (cooldownCount > 0) {
+                if (cooldownCount > 0 || exhaustedCount > 0) {
                     TextButton(onClick = onClearCooldowns) {
                         Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -150,21 +157,45 @@ fun ApiKeyPoolSection(
                     text = if (isFa) "آماده: $readyCount از ${apiKeys.size}" else "Ready: $readyCount / ${apiKeys.size}",
                     highlight = readyCount > 0
                 )
+                if (inUseCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "در حال استفاده: $inUseCount" else "In Use: $inUseCount",
+                        highlight = true
+                    )
+                }
                 if (cooldownCount > 0) {
                     StatusPill(
-                        text = if (isFa) "محدودیت/خنک‌سازی: $cooldownCount" else "Cooldown: $cooldownCount",
+                        text = if (isFa) "مدار باز (Cooldown): $cooldownCount" else "Cooldown: $cooldownCount",
                         warning = true
                     )
                 }
                 if (exhaustedCount > 0) {
                     StatusPill(
-                        text = if (isFa) "سهمیه پرشده: $exhaustedCount" else "Quota Full: $exhaustedCount",
+                        text = if (isFa) "محدودیت سهمیه: $exhaustedCount" else "Quota Full: $exhaustedCount",
                         warning = true
                     )
                 }
                 StatusPill(
                     text = if (isFa) "مدل تست: $activeModelName" else "Test model: $activeModelName"
                 )
+            }
+
+            if (apiKeys.isNotEmpty()) {
+                FilledTonalButton(
+                    onClick = onTestAllKeys,
+                    enabled = !isTestingAllKeys,
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("test_all_api_keys_button")
+                ) {
+                    if (isTestingAllKeys) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isFa) "در حال تست همه کلیدها..." else "Testing all keys...")
+                    } else {
+                        Icon(Icons.Rounded.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(strings.testAllKeysAction)
+                    }
+                }
             }
 
             OutlinedTextField(
@@ -332,6 +363,7 @@ private fun ApiKeyItemCard(
         entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
         entry.isQuotaSaturated(nowMs) -> ApiKeyStatus.QUOTA_EXHAUSTED
         cooldownSec > 0 -> ApiKeyStatus.COOLDOWN
+        entry.inFlightCount > 0 -> ApiKeyStatus.ACTIVE
         else -> entry.status
     }
 
@@ -387,11 +419,11 @@ private fun ApiKeyItemCard(
                 val (badgeText, badgeColor) = when {
                     !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
                     effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
-                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "خطا / نامعتبر" else "Invalid") to ScientificError
-                    effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "سهمیه پرشد — خروج موقت (${cooldownSec}s)" else "Quota Full (${cooldownSec}s)") to ScientificWarning
-                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "محدودیت / Timeout (${cooldownSec}s)" else "Cooldown ${cooldownSec}s") to ScientificWarning
-                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش" else "Processing") to ScientificSuccess
-                    else -> (if (isFa) "سالم و آماده (${entry.successCount} موفق)" else "Healthy (${entry.successCount} ok)") to ScientificSuccess
+                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر / خطای احراز هویت" else "Invalid / Auth Error") to ScientificError
+                    effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "محدودیت سهمیه (429 / Quota • ${cooldownSec}s)" else "429 / Quota (${cooldownSec}s)") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "مدار باز (Cooldown • ${cooldownSec}s)" else "Circuit Open (${cooldownSec}s)") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال استفاده (${entry.inFlightCount.coerceAtLeast(1)}x)" else "In Use (${entry.inFlightCount.coerceAtLeast(1)}x)") to MaterialTheme.colorScheme.primary
+                    else -> (if (isFa) "سالم و آماده (${entry.successCount} موفق)" else "Healthy & Ready (${entry.successCount} ok)") to ScientificSuccess
                 }
 
                 Text(
@@ -470,6 +502,9 @@ fun LiveAnalysisStatusCard(
     status: AnalysisLiveStatus,
     uiLanguage: UiLanguage,
     onManageKeysClick: () -> Unit,
+    onPauseClick: (() -> Unit)? = null,
+    onResumeClick: (() -> Unit)? = null,
+    onCancelClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -491,11 +526,12 @@ fun LiveAnalysisStatusCard(
                     Icon(
                         imageVector = when {
                             status.isPausedRetrying -> Icons.Rounded.Autorenew
+                            status.isPausedByUser -> Icons.Rounded.Pause
                             status.isRunning -> Icons.Rounded.Speed
                             else -> Icons.Rounded.Bolt
                         },
                         contentDescription = null,
-                        tint = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary
+                        tint = if (status.isPausedRetrying || status.isPausedByUser) ScientificWarning else MaterialTheme.colorScheme.primary
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Text(
@@ -525,6 +561,12 @@ fun LiveAnalysisStatusCard(
                     text = if (isFa) "سالم: ${status.activeKeysCount}" else "Healthy: ${status.activeKeysCount}",
                     highlight = status.activeKeysCount > 0
                 )
+                if (status.isRunning || status.activeWorkersCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "کارگر فعال: ${status.activeWorkersCount}" else "Workers: ${status.activeWorkersCount}",
+                        highlight = status.activeWorkersCount > 0
+                    )
+                }
                 if (status.coolingKeysCount > 0) {
                     StatusPill(
                         text = if (isFa) "خنک‌سازی: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
@@ -544,11 +586,21 @@ fun LiveAnalysisStatusCard(
                 )
                 if (status.totalUnits > 0) {
                     StatusPill(
-                        text = "${status.completedUnits}/${status.totalUnits} (${status.progressPercent}%)",
+                        text = if (isFa) "بخش تکمیل‌شده: ${status.completedUnits}/${status.totalUnits} (${status.progressPercent}%)" else "Chunks: ${status.completedUnits}/${status.totalUnits} (${status.progressPercent}%)",
                         highlight = status.completedUnits == status.totalUnits
                     )
                 }
-                StatusPill(text = status.currentModel)
+                if (status.currentKeyLabel.isNotBlank()) {
+                    StatusPill(
+                        text = if (isFa) "کلید جاری: ${status.currentKeyLabel}" else "Key: ${status.currentKeyLabel}"
+                    )
+                }
+                StatusPill(text = if (isFa) "مدل: ${status.currentModel}" else "Model: ${status.currentModel}")
+                status.estimatedRemainingSec?.takeIf { status.isRunning && it > 0 }?.let { eta ->
+                    StatusPill(
+                        text = if (isFa) "زمان باقی‌مانده: ~${formatEtaDuration(eta, true)}" else "ETA: ~${formatEtaDuration(eta, false)}"
+                    )
+                }
                 if (!status.lastExceptionType.isNullOrBlank()) {
                     StatusPill(
                         text = status.lastExceptionType,
@@ -557,7 +609,7 @@ fun LiveAnalysisStatusCard(
                 }
                 if (status.retryCount > 0) {
                     StatusPill(
-                        text = if (isFa) "بازگشت نمایی #${status.retryCount}" else "Backoff #${status.retryCount}",
+                        text = if (isFa) "تلاش مجدد: ${status.retryCount}" else "Retries: ${status.retryCount}",
                         warning = true
                     )
                 }
@@ -568,15 +620,55 @@ fun LiveAnalysisStatusCard(
                     text = status.stage,
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
-                    color = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.primary
+                    color = if (status.isPausedRetrying || status.isPausedByUser) ScientificWarning else MaterialTheme.colorScheme.primary
                 )
             }
 
-            if (status.isRunning && status.totalUnits > 0) {
+            if ((status.isRunning || status.isPausedByUser) && status.totalUnits > 0) {
                 LinearProgressIndicator(
                     progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.03f, 1f) },
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+
+            if ((status.isRunning || status.isPausedByUser) &&
+                (onPauseClick != null || onResumeClick != null || onCancelClick != null)
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    if (status.isRunning && onPauseClick != null) {
+                        FilledTonalButton(
+                            onClick = onPauseClick,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("live_pause_analysis_button")
+                        ) {
+                            Icon(Icons.Rounded.Pause, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.pauseOperation)
+                        }
+                    }
+                    if (status.isPausedByUser && onResumeClick != null) {
+                        Button(
+                            onClick = onResumeClick,
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("live_resume_analysis_button")
+                        ) {
+                            Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.resumeOperation)
+                        }
+                    }
+                    if (onCancelClick != null) {
+                        OutlinedButton(
+                            onClick = onCancelClick,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("live_cancel_analysis_button")
+                        ) {
+                            Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.cancelOperation, color = MaterialTheme.colorScheme.error)
+                        }
+                    }
+                }
             }
 
             if (!status.lastError.isNullOrBlank()) {
@@ -622,6 +714,16 @@ fun LiveAnalysisStatusCard(
                 }
             }
         }
+    }
+}
+
+private fun formatEtaDuration(seconds: Int, isFa: Boolean): String {
+    val mins = seconds / 60
+    val secs = seconds % 60
+    return if (mins > 0) {
+        if (isFa) "${mins}د ${secs}ث" else "${mins}m ${secs}s"
+    } else {
+        if (isFa) "${secs} ثانیه" else "${secs}s"
     }
 }
 

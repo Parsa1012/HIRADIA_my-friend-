@@ -21,6 +21,7 @@ import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
 import com.example.ai.HiradiaAiException
 import com.example.ai.RecoverableAnalysisException
+import com.example.ai.sanitizeSensitiveMessage
 import com.example.model.ScientificOutline
 import com.example.security.GeminiModelCatalog
 import kotlinx.coroutines.CancellationException
@@ -49,9 +50,12 @@ data class AnalysisLiveStatus(
     val projectTitle: String = "",
     val isRunning: Boolean = false,
     val isPausedRetrying: Boolean = false,
+    val isPausedByUser: Boolean = false,
     val stage: String = "",
     val currentPageLabel: String = "",
+    val currentKeyLabel: String = "",
     val currentModel: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
+    val activeWorkersCount: Int = 0,
     val completedUnits: Int = 0,
     val totalUnits: Int = 0,
     val activeKeysCount: Int = 0,
@@ -60,6 +64,7 @@ data class AnalysisLiveStatus(
     val circuitState: CircuitState = CircuitState.CLOSED,
     val circuitFailures: Int = 0,
     val retryCount: Int = 0,
+    val estimatedRemainingSec: Int? = null,
     val lastError: String? = null,
     val lastExceptionType: String? = null,
     val completedOutline: ScientificOutline? = null,
@@ -85,8 +90,10 @@ class AnalysisCoordinator {
         coolingKeys: Int? = null,
         exhaustedKeys: Int? = null
     ) {
+        val clean = sanitizeSensitiveMessage(message, 220)
+        if (clean.isBlank()) return
         val stamp = timeFmt.format(Date())
-        val line = if (message.startsWith("[")) message else "[$stamp] $message"
+        val line = if (clean.startsWith("[")) clean else "[$stamp] $clean"
         _status.update { cur ->
             cur.copy(
                 activeKeysCount = activeKeys ?: cur.activeKeysCount,
@@ -102,6 +109,8 @@ class AnalysisForegroundService : Service() {
 
     companion object {
         const val ACTION_START = "com.example.action.START_ANALYSIS"
+        const val ACTION_PAUSE = "com.example.action.PAUSE_ANALYSIS"
+        const val ACTION_RESUME = "com.example.action.RESUME_ANALYSIS"
         const val ACTION_CANCEL = "com.example.action.CANCEL_ANALYSIS"
         const val EXTRA_PROJECT_ID = "extra_project_id"
 
@@ -111,6 +120,21 @@ class AnalysisForegroundService : Service() {
                 putExtra(EXTRA_PROJECT_ID, projectId)
             }
             ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun resumeProject(context: Context, projectId: String) {
+            val intent = Intent(context, AnalysisForegroundService::class.java).apply {
+                action = ACTION_RESUME
+                putExtra(EXTRA_PROJECT_ID, projectId)
+            }
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun requestPause(context: Context) {
+            val intent = Intent(context, AnalysisForegroundService::class.java).apply {
+                action = ACTION_PAUSE
+            }
+            runCatching { context.startService(intent) }
         }
 
         fun requestCancel(context: Context) {
@@ -133,36 +157,72 @@ class AnalysisForegroundService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
+            ACTION_PAUSE -> {
+                runningJob?.cancel()
+                runningJob = null
+                val app = application as HiradiaApplication
+                serviceScope.launch { app.apiKeyPool.releaseAllInFlight() }
+                val summary = app.apiKeyPool.currentSummary()
+                app.analysisCoordinator.update { cur ->
+                    cur.copy(
+                        isRunning = false,
+                        isPausedRetrying = false,
+                        isPausedByUser = true,
+                        activeWorkersCount = 0,
+                        estimatedRemainingSec = null,
+                        stage = "مکث موقت توسط کاربر (${cur.completedUnits}/${cur.totalUnits.coerceAtLeast(1)} بخش ذخیره شد)",
+                        activeKeysCount = summary.readyCount,
+                        coolingKeysCount = summary.cooldownCount,
+                        exhaustedKeysCount = summary.quotaExhaustedCount,
+                        lastError = null
+                    )
+                }
+                app.analysisCoordinator.appendLog("توقف موقت پردازش — با زدن «ادامه» دقیقاً از بخش بعدی ادامه می‌یابد.")
+                ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             ACTION_CANCEL -> {
                 runningJob?.cancel()
                 runningJob = null
                 val app = application as HiradiaApplication
+                val curProjId = app.analysisCoordinator.status.value.projectId
+                serviceScope.launch {
+                    app.apiKeyPool.releaseAllInFlight()
+                    if (curProjId.isNotBlank()) app.checkpointStore.clear(curProjId)
+                }
                 val summary = app.apiKeyPool.currentSummary()
                 app.analysisCoordinator.update {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
-                        stage = "عملیات توسط کاربر لغو شد (آماده ادامه/شروع مجدد)",
+                        isPausedByUser = false,
+                        activeWorkersCount = 0,
+                        estimatedRemainingSec = null,
+                        stage = "عملیات توسط کاربر لغو شد",
                         activeKeysCount = summary.readyCount,
                         coolingKeysCount = summary.cooldownCount,
+                        exhaustedKeysCount = summary.quotaExhaustedCount,
                         lastError = null
                     )
                 }
-                app.analysisCoordinator.appendLog("لغو عملیات توسط کاربر — پیشرفت صفحات تکمیل‌شده حفظ شد.")
+                app.analysisCoordinator.appendLog("لغو عملیات توسط کاربر — صف پردازش متوقف شد.")
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
                 stopSelf()
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
+            ACTION_START, ACTION_RESUME -> {
+                val app = application as HiradiaApplication
                 val projectId = intent.getStringExtra(EXTRA_PROJECT_ID).orEmpty()
+                    .ifBlank { app.analysisCoordinator.status.value.projectId }
                 if (projectId.isBlank()) {
                     stopSelf()
                     return START_NOT_STICKY
                 }
                 startForegroundWithNotification(
                     title = "تحلیل علمی هیرادیا",
-                    content = "در حال آماده‌سازی پردازش پس‌زمینه...",
-                    percent = 0,
+                    content = if (intent.action == ACTION_RESUME) "در حال ازسرگیری پردازش..." else "در حال آماده‌سازی پردازش پس‌زمینه...",
+                    percent = app.analysisCoordinator.status.value.progressPercent,
                     indeterminate = true,
                     ongoing = true
                 )
@@ -186,6 +246,7 @@ class AnalysisForegroundService : Service() {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
+                        isPausedByUser = false,
                         lastError = "پروژه برای پردازش پس‌زمینه یافت نشد."
                     )
                 }
@@ -203,8 +264,11 @@ class AnalysisForegroundService : Service() {
                     projectTitle = initialProject.title,
                     isRunning = true,
                     isPausedRetrying = false,
+                    isPausedByUser = false,
+                    activeWorkersCount = 0,
                     stage = "آماده‌سازی پردازش تا $totalDocsPages صفحه...",
                     currentModel = keyPool.executionConfig.value.primaryModel,
+                    currentKeyLabel = "",
                     completedUnits = 0,
                     totalUnits = totalDocsPages,
                     activeKeysCount = initSummary.readyCount,
@@ -213,6 +277,7 @@ class AnalysisForegroundService : Service() {
                     circuitState = app.aiEngine.circuitBreaker.snapshot.value.state,
                     circuitFailures = app.aiEngine.circuitBreaker.snapshot.value.consecutiveFailures,
                     retryCount = 0,
+                    estimatedRemainingSec = null,
                     lastError = null,
                     lastExceptionType = null,
                     completedOutline = initialProject.outline
@@ -221,10 +286,13 @@ class AnalysisForegroundService : Service() {
 
             var retryAttempt = 0
             var completedSuccessfully = false
+            var accumulatedInnerRetries = 0
+            var lastBatchInnerRetries = 0
 
             try {
                 while (retryAttempt <= MAX_AUTO_RESUME_ATTEMPTS) {
                     val curProj = repository.loadProject(projectId) ?: initialProject
+                    lastBatchInnerRetries = 0
                     try {
                         val finalOutline = app.aiEngine.analyzeDocumentsWithCheckpoints(
                             projectId = curProj.id,
@@ -232,6 +300,7 @@ class AnalysisForegroundService : Service() {
                             outputLanguage = curProj.settings.deckLanguage,
                             checkpointStore = app.checkpointStore,
                             onProgress = { upd ->
+                                lastBatchInnerRetries = upd.totalRetries
                                 val sum = keyPool.currentSummary()
                                 val cb = app.aiEngine.circuitBreaker.snapshot.value
                                 val pct = if (upd.totalUnits > 0) ((upd.completedUnits * 100) / upd.totalUnits).coerceIn(0, 100) else 0
@@ -239,9 +308,12 @@ class AnalysisForegroundService : Service() {
                                     cur.copy(
                                         isRunning = true,
                                         isPausedRetrying = false,
+                                        isPausedByUser = false,
                                         stage = upd.stage,
                                         currentPageLabel = upd.currentPageLabel.ifBlank { cur.currentPageLabel },
+                                        currentKeyLabel = upd.currentKeyLabel.ifBlank { cur.currentKeyLabel },
                                         currentModel = upd.currentModel,
+                                        activeWorkersCount = upd.activeWorkersCount,
                                         completedUnits = upd.completedUnits,
                                         totalUnits = upd.totalUnits,
                                         activeKeysCount = sum.readyCount,
@@ -249,6 +321,8 @@ class AnalysisForegroundService : Service() {
                                         exhaustedKeysCount = sum.quotaExhaustedCount,
                                         circuitState = cb.state,
                                         circuitFailures = cb.consecutiveFailures,
+                                        retryCount = retryAttempt + accumulatedInnerRetries + upd.totalRetries,
+                                        estimatedRemainingSec = upd.estimatedRemainingSec ?: cur.estimatedRemainingSec,
                                         lastExceptionType = upd.exceptionType ?: cur.lastExceptionType
                                     )
                                 }
@@ -280,6 +354,9 @@ class AnalysisForegroundService : Service() {
                             it.copy(
                                 isRunning = false,
                                 isPausedRetrying = false,
+                                isPausedByUser = false,
+                                activeWorkersCount = 0,
+                                estimatedRemainingSec = 0,
                                 stage = "تحلیل علمی کامل شد (${finalOutline.sections.size} سرفصل)",
                                 completedUnits = it.totalUnits.coerceAtLeast(1),
                                 totalUnits = it.totalUnits.coerceAtLeast(1),
@@ -301,6 +378,7 @@ class AnalysisForegroundService : Service() {
                         completedSuccessfully = true
                         break
                     } catch (e: RecoverableAnalysisException) {
+                        accumulatedInnerRetries += lastBatchInnerRetries
                         retryAttempt++
                         if (retryAttempt > MAX_AUTO_RESUME_ATTEMPTS) {
                             throw e
@@ -316,13 +394,16 @@ class AnalysisForegroundService : Service() {
                         val cb = app.aiEngine.circuitBreaker.snapshot.value
                         val st = coordinator.status.value
                         val resumeStage = "توقف موقت (تلاش خودکار $retryAttempt/$MAX_AUTO_RESUME_ATTEMPTS) • ادامه در ${waitSec}s"
+                        val cleanErr = sanitizeSensitiveMessage(e.userMessage, 180)
                         coordinator.update {
                             it.copy(
                                 isRunning = true,
                                 isPausedRetrying = true,
-                                retryCount = retryAttempt,
+                                isPausedByUser = false,
+                                activeWorkersCount = 0,
+                                retryCount = retryAttempt + accumulatedInnerRetries,
                                 stage = resumeStage,
-                                lastError = e.userMessage,
+                                lastError = cleanErr,
                                 lastExceptionType = e.exceptionType,
                                 activeKeysCount = sum.readyCount,
                                 coolingKeysCount = sum.cooldownCount,
@@ -332,7 +413,7 @@ class AnalysisForegroundService : Service() {
                             )
                         }
                         coordinator.appendLog(
-                            "${e.userMessage} — ادامه خودکار تا ${waitSec}s با الگوی بازگشت نمایی",
+                            "$cleanErr — ادامه خودکار تا ${waitSec}s با الگوی بازگشت نمایی",
                             sum.readyCount,
                             sum.cooldownCount,
                             sum.quotaExhaustedCount
@@ -352,7 +433,7 @@ class AnalysisForegroundService : Service() {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Analysis failed in service", e)
-                val msg = e.localizedMessage ?: "خطا در تحلیل علمی فایل"
+                val msg = sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank { "خطا در تحلیل علمی فایل" }
                 val exType = if (e is HiradiaAiException) e.errorCode else e::class.java.simpleName
                 val sum = keyPool.currentSummary()
                 val cb = app.aiEngine.circuitBreaker.snapshot.value
@@ -360,6 +441,9 @@ class AnalysisForegroundService : Service() {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
+                        isPausedByUser = false,
+                        activeWorkersCount = 0,
+                        estimatedRemainingSec = null,
                         stage = "متوقف شد (پیشرفت قبلی ذخیره شده است)",
                         lastError = msg,
                         lastExceptionType = exType,
@@ -378,10 +462,11 @@ class AnalysisForegroundService : Service() {
             } finally {
                 val endSum = keyPool.currentSummary()
                 val endCb = app.aiEngine.circuitBreaker.snapshot.value
-                coordinator.update {
-                    it.copy(
+                coordinator.update { cur ->
+                    cur.copy(
                         isRunning = false,
                         isPausedRetrying = false,
+                        activeWorkersCount = 0,
                         activeKeysCount = endSum.readyCount,
                         coolingKeysCount = endSum.cooldownCount,
                         exhaustedKeysCount = endSum.quotaExhaustedCount,
@@ -392,7 +477,7 @@ class AnalysisForegroundService : Service() {
                 if (completedSuccessfully) {
                     stopSelfCleanly(keepNotification = true)
                 } else {
-                    stopSelfCleanly(keepNotification = true)
+                    stopSelfCleanly(keepNotification = !coordinator.status.value.isPausedByUser)
                 }
             }
         }
@@ -475,6 +560,12 @@ class AnalysisForegroundService : Service() {
             },
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val pauseIntent = PendingIntent.getService(
+            this,
+            2,
+            Intent(this, AnalysisForegroundService::class.java).apply { action = ACTION_PAUSE },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         val cancelIntent = PendingIntent.getService(
             this,
             1,
@@ -491,6 +582,7 @@ class AnalysisForegroundService : Service() {
             .setProgress(100, percent.coerceIn(0, 100), indeterminate)
             .setOngoing(ongoing)
             .setOnlyAlertOnce(true)
+            .addAction(0, "مکث", pauseIntent)
             .addAction(0, "لغو", cancelIntent)
             .build()
     }

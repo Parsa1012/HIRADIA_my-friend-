@@ -266,10 +266,11 @@ class GeminiRestClient {
         val parsedMsg = runCatching {
             JSONObject(body).optJSONObject("error")?.optString("message")
         }.getOrNull()
-        return if (!parsedMsg.isNullOrBlank()) {
+        val rawText = if (!parsedMsg.isNullOrBlank()) {
             "HTTP $code: $parsedMsg"
         } else {
             "HTTP $code: ${body.take(180).ifBlank { "Request failed" }}"
         }
+        return sanitizeSensitiveMessage(rawText, 180)
     }
 }

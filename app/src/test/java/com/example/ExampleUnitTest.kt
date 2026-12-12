@@ -8,6 +8,7 @@ import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
 import com.example.ai.RateLimitException
 import com.example.ai.StaggeredRequestQueue
+import com.example.ai.sanitizeSensitiveMessage
 import com.example.model.DeckLanguage
 import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
@@ -260,5 +261,77 @@ class ExampleUnitTest {
         assertEquals(3_000L, ExponentialBackoffPolicy.computeDelayMs(2, baseDelayMs = 1_500L))
         assertEquals(6_000L, ExponentialBackoffPolicy.computeDelayMs(3, baseDelayMs = 1_500L))
         assertEquals(12_000L, ExponentialBackoffPolicy.computeDelayMs(4, baseDelayMs = 1_500L))
+    }
+
+    @Test
+    fun parallelHighSpeed_distributesAcrossDistinctIdleKeysAndReleasesCleanly() = runBlocking {
+        val pool = ApiKeyPoolManager(storage = InMemoryVaultStorage())
+        pool.addKeys(
+            "AIzaSyWorkerOne1234567890\nAIzaSyWorkerTwo1234567890\nAIzaSyWorkerThree1234567",
+            "Worker"
+        )
+        pool.applyPreset(EnginePreset.HIGH_SPEED)
+        assertEquals(3, pool.activeConcurrencyLimit())
+
+        val k1 = pool.acquireKey(preferIdleKeys = true)!!
+        val k2 = pool.acquireKey(preferIdleKeys = true)!!
+        val k3 = pool.acquireKey(preferIdleKeys = true)!!
+        assertEquals(setOf(k1.id, k2.id, k3.id).size, 3)
+        assertEquals(3, pool.currentSummary().inUseCount)
+
+        pool.releaseKey(k1.id)
+        val released = pool.keys.value.first { it.id == k1.id }
+        assertEquals(0, released.inFlightCount)
+        assertEquals(ApiKeyStatus.READY, released.status)
+
+        // Priority Queue with preferIdleKeys=true also spills concurrent workers to idle key #2
+        pool.releaseAllInFlight()
+        pool.setKeySelectionMode(KeySelectionMode.PRIORITY_QUEUE)
+        val firstPrio = pool.acquireKey(preferIdleKeys = true)!!
+        val secondPrio = pool.acquireKey(preferIdleKeys = true)!!
+        assertEquals(1, firstPrio.priority)
+        assertEquals(2, secondPrio.priority)
+        assertNotEquals(firstPrio.id, secondPrio.id)
+    }
+
+    @Test
+    fun defensiveVaultParsing_handlesCorruptDataDuplicatesAndValidation() = runBlocking {
+        val vault = InMemoryVaultStorage().apply {
+            saveConfigRaw("CORRUPTED_CONFIG\tBAD\t999")
+            saveRaw(
+                listOf(
+                    "GARBAGE_ROW",
+                    "V2\tzz\tnot_hex\tdeadbeef\t1\t99",
+                    "V2\t6b31\t4b31\t41497a61537956616c69644b6579313233343536\t1\t1",
+                    "V2\t6b32\t4b32\t41497a61537956616c69644b6579313233343536\t1\t2" // duplicate key hex
+                ).joinToString("\n")
+            )
+        }
+        val pool = ApiKeyPoolManager(storage = vault)
+        assertEquals(1, pool.keys.value.size)
+        assertEquals("AIzaSyValidKey123456", pool.keys.value.first().apiKey)
+        assertEquals(GeminiModelCatalog.DEFAULT_TEXT_MODEL, pool.executionConfig.value.primaryModel)
+
+        val report = pool.addKeysDetailed("short\nAIzaSyValidKey123456\nAIzaSyBrandNewKey9876543")
+        assertEquals(1, report.addedCount)
+        assertEquals(1, report.duplicateCount)
+        assertEquals(1, report.invalidCount)
+    }
+
+    @Test
+    fun sanitizeSensitiveMessage_redactsApiKeysAndStackTraces() {
+        val logger = AiEventLogger()
+        val raw = "HTTP 403 error with X-goog-api-key=AIzaSySecretTokenValue1234567890 and key AIzaSyAnotherLeak999999\n\tat com.example.ai.GeminiRestClient.executePost(GeminiRestClient.kt:196)\nCaused by: java.io.IOException: fail"
+        val clean = sanitizeSensitiveMessage(raw)
+        assertFalse(clean.contains("AIzaSySecretTokenValue1234567890"))
+        assertFalse(clean.contains("AIzaSyAnotherLeak999999"))
+        assertFalse(clean.contains("GeminiRestClient.kt"))
+        assertFalse(clean.contains("Caused by:"))
+        assertTrue(clean.contains("HTTP 403"))
+
+        logger.log(AiEventSeverity.ERROR, "Auth", raw)
+        val logged = logger.events.value.first().message
+        assertFalse(logged.contains("AIzaSySecretTokenValue"))
+        assertFalse(logged.contains("GeminiRestClient.kt"))
     }
 }

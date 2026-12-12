@@ -15,6 +15,29 @@ import kotlin.math.pow
 
 private const val RESILIENCE_TAG = "HiradiaAiResilience"
 
+private val GEMINI_KEY_REGEX = Regex("AIza[0-9A-Za-z_\\-]{8,}")
+private val KEY_PARAM_REGEX = Regex("(?i)(api[_-]?key|x-goog-api-key|key)\\s*[:=]\\s*['\"]?[A-Za-z0-9_\\-]{10,}['\"]?")
+private val STACK_TRACE_REGEX = Regex("(?s)\\s+(at\\s+[\\w.$]+\\(|Caused by:|Suppressed:).*$")
+
+/**
+ * Strips raw API keys, header/query secrets, and Java/Kotlin stack trace tails
+ * so UI logs and toasts remain concise, actionable, and free of sensitive credentials.
+ */
+fun sanitizeSensitiveMessage(raw: String?, maxLen: Int = 220): String {
+    if (raw.isNullOrBlank()) return ""
+    var cleaned = raw
+        .replace(STACK_TRACE_REGEX, "")
+        .replace(GEMINI_KEY_REGEX, "AIza••••")
+        .replace(KEY_PARAM_REGEX, "$1=[REDACTED]")
+        .replace(Regex("[\\r\\n\\t]+"), " ")
+        .replace(Regex("\\s{2,}"), " ")
+        .trim()
+    if (cleaned.length > maxLen) {
+        cleaned = cleaned.take(maxLen - 1).trimEnd() + "…"
+    }
+    return cleaned
+}
+
 /**
  * Typed exception hierarchy for precise AI routing, key rotation, logging, and circuit breaking.
  */
@@ -33,7 +56,7 @@ class RateLimitException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "HTTP_429_RATE_LIMIT",
-    userMessageFa = "محدودیت نرخ درخواست (429): $detail",
+    userMessageFa = "محدودیت نرخ درخواست (429): ${sanitizeSensitiveMessage(detail, 140)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -46,7 +69,7 @@ class QuotaExhaustedException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "KEY_QUOTA_EXHAUSTED",
-    userMessageFa = "سهمیه کلید پر شد: $detail",
+    userMessageFa = "سهمیه کلید پر شد: ${sanitizeSensitiveMessage(detail, 140)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -59,7 +82,7 @@ class KeyAuthenticationException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "HTTP_${statusCode}_AUTH",
-    userMessageFa = "کلید API نامعتبر یا بدون مجوز ($statusCode): $detail",
+    userMessageFa = "کلید API نامعتبر یا بدون مجوز ($statusCode): ${sanitizeSensitiveMessage(detail, 140)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -71,7 +94,7 @@ class ModelNotFoundException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "HTTP_404_MODEL",
-    userMessageFa = "مدل $modelName در دسترس نیست (404): $detail",
+    userMessageFa = "مدل $modelName در دسترس نیست (404): ${sanitizeSensitiveMessage(detail, 140)}",
     isRetryable = true,
     shouldRotateKey = false,
     cause = cause
@@ -83,7 +106,7 @@ class UpstreamServerException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "HTTP_${statusCode}_SERVER",
-    userMessageFa = "خطای موقت سرور ($statusCode): $detail",
+    userMessageFa = "خطای موقت سرور ($statusCode): ${sanitizeSensitiveMessage(detail, 140)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -95,7 +118,7 @@ class NetworkTimeoutException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "NETWORK_TIMEOUT",
-    userMessageFa = "اتمام مهلت پاسخگویی شبکه (${timeoutMs / 1000}s): $detail",
+    userMessageFa = "اتمام مهلت پاسخگویی شبکه (${timeoutMs / 1000}s): ${sanitizeSensitiveMessage(detail, 120)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -106,7 +129,7 @@ class NetworkConnectivityException(
     cause: Throwable? = null
 ) : HiradiaAiException(
     errorCode = "NETWORK_OFFLINE",
-    userMessageFa = "اختلال یا قطعی اینترنت: $detail",
+    userMessageFa = "اختلال یا قطعی اینترنت: ${sanitizeSensitiveMessage(detail, 120)}",
     isRetryable = true,
     shouldRotateKey = true,
     cause = cause
@@ -161,6 +184,7 @@ class AiEventLogger(
         exception: Throwable? = null,
         onLiveLine: ((String) -> Unit)? = null
     ) {
+        val cleanMsg = sanitizeSensitiveMessage(message).ifBlank { "عملیات پردازش" }
         val exName = exception?.let {
             if (it is HiradiaAiException) it.errorCode else it::class.java.simpleName
         }
@@ -168,11 +192,11 @@ class AiEventLogger(
             timestampMs = clockMs(),
             severity = severity,
             category = category,
-            message = message,
+            message = cleanMsg,
             exceptionType = exName
         )
         runCatching {
-            val line = "[$category]${if (exName != null) " [$exName]" else ""} $message"
+            val line = "[$category]${if (exName != null) " [$exName]" else ""} $cleanMsg"
             when (severity) {
                 AiEventSeverity.INFO -> Log.i(RESILIENCE_TAG, line)
                 AiEventSeverity.WARN -> Log.w(RESILIENCE_TAG, line, exception)

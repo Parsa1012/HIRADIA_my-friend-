@@ -5,6 +5,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import android.util.Log
+import com.example.ai.sanitizeSensitiveMessage
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -200,7 +201,8 @@ data class ApiKeyEntry(
     val errorCount: Int = 0,
     val lastError: String? = null,
     val requestCount: Int = 0,
-    val successCount: Int = 0
+    val successCount: Int = 0,
+    val inFlightCount: Int = 0
 ) {
     fun maskedKey(): String = maskApiKey(apiKey)
 
@@ -233,10 +235,17 @@ data class ApiKeyEntry(
     }
 }
 
+data class AddKeysReport(
+    val addedCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val invalidCount: Int = 0
+)
+
 data class ApiKeyPoolSummary(
     val totalCount: Int = 0,
     val enabledCount: Int = 0,
     val readyCount: Int = 0,
+    val inUseCount: Int = 0,
     val cooldownCount: Int = 0,
     val quotaExhaustedCount: Int = 0,
     val invalidCount: Int = 0
@@ -352,6 +361,7 @@ class ApiKeyPoolManager(
             totalCount = list.size,
             enabledCount = enabled.size,
             readyCount = enabled.count { it.isAvailableAt(nowMs) },
+            inUseCount = enabled.count { it.inFlightCount > 0 || it.status == ApiKeyStatus.ACTIVE },
             cooldownCount = enabled.count {
                 it.status != ApiKeyStatus.INVALID && it.cooldownUntilMs > nowMs
             },
@@ -428,22 +438,34 @@ class ApiKeyPoolManager(
         persistConfigToVault(next)
     }
 
-    suspend fun addKeys(rawInput: String, customLabel: String = ""): Int = mutex.withLock {
-        val parsed = rawInput.split('\n', ',', ';', ' ')
+    suspend fun addKeys(rawInput: String, customLabel: String = ""): Int =
+        addKeysDetailed(rawInput, customLabel).addedCount
+
+    suspend fun addKeysDetailed(rawInput: String, customLabel: String = ""): AddKeysReport = mutex.withLock {
+        val rawTokens = rawInput.split('\n', ',', ';', ' ')
             .map { it.trim() }
-            .filter { it.length >= 16 }
-            .distinct()
-        if (parsed.isEmpty()) return@withLock 0
+            .filter { it.isNotEmpty() }
+        if (rawTokens.isEmpty()) return@withLock AddKeysReport()
 
         val current = _keys.value.toMutableList()
+        val seenInBatch = mutableSetOf<String>()
         var nextPriority = (current.maxOfOrNull { it.priority } ?: 0) + 1
         var added = 0
-        parsed.forEach { keyStr ->
-            val exists = current.any { it.apiKey == keyStr }
-            if (!exists) {
+        var duplicates = 0
+        var invalid = 0
+
+        val defaultRpm = _executionConfig.value.perKeyRpmLimit
+        val validTokens = rawTokens.filter { it.length >= 16 }
+        invalid = rawTokens.size - validTokens.size
+
+        validTokens.forEach { keyStr ->
+            val isDuplicate = !seenInBatch.add(keyStr) || current.any { it.apiKey == keyStr }
+            if (isDuplicate) {
+                duplicates++
+            } else {
                 val indexNum = current.size + 1
                 val label = when {
-                    customLabel.isNotBlank() && parsed.size == 1 -> customLabel.trim()
+                    customLabel.isNotBlank() && validTokens.size == 1 -> customLabel.trim()
                     customLabel.isNotBlank() -> "${customLabel.trim()} #$indexNum"
                     else -> "API Key #$indexNum"
                 }
@@ -452,7 +474,8 @@ class ApiKeyPoolManager(
                     apiKey = keyStr,
                     priority = nextPriority++,
                     isEnabled = true,
-                    status = ApiKeyStatus.READY
+                    status = ApiKeyStatus.READY,
+                    minuteQuotaLimit = defaultRpm
                 )
                 added++
             }
@@ -462,7 +485,7 @@ class ApiKeyPoolManager(
             _keys.value = sorted
             persistToVault(sorted)
         }
-        added
+        AddKeysReport(addedCount = added, duplicateCount = duplicates, invalidCount = invalid)
     }
 
     suspend fun updateKey(
@@ -473,6 +496,7 @@ class ApiKeyPoolManager(
     ): Boolean = mutex.withLock {
         val cleanKey = newKey.trim()
         if (cleanKey.length < 16) return@withLock false
+        if (_keys.value.any { it.id != id && it.apiKey == cleanKey }) return@withLock false
         val next = _keys.value.map { entry ->
             if (entry.id == id) {
                 val keyChanged = entry.apiKey != cleanKey
@@ -482,6 +506,8 @@ class ApiKeyPoolManager(
                     priority = (newPriority ?: entry.priority).coerceIn(1, 99),
                     status = if (keyChanged) ApiKeyStatus.READY else entry.status,
                     cooldownUntilMs = if (keyChanged) 0L else entry.cooldownUntilMs,
+                    quotaResetAtMs = if (keyChanged) 0L else entry.quotaResetAtMs,
+                    consecutiveErrors = if (keyChanged) 0 else entry.consecutiveErrors,
                     lastError = if (keyChanged) null else entry.lastError
                 )
             } else entry
@@ -559,6 +585,7 @@ class ApiKeyPoolManager(
     }
 
     suspend fun recordTestResult(id: String, valid: Boolean, message: String? = null) = mutex.withLock {
+        val cleanError = sanitizeSensitiveMessage(message, 140).ifBlank { "خطا در تست اعتبار کلید" }
         val next = _keys.value.map { entry ->
             if (entry.id == id) {
                 entry.copy(
@@ -566,7 +593,7 @@ class ApiKeyPoolManager(
                     cooldownUntilMs = 0L,
                     quotaResetAtMs = 0L,
                     consecutiveErrors = if (valid) 0 else entry.consecutiveErrors + 1,
-                    lastError = if (valid) null else (message ?: "API key test failed")
+                    lastError = if (valid) null else cleanError
                 )
             } else entry
         }
@@ -576,11 +603,13 @@ class ApiKeyPoolManager(
 
     /**
      * Picks the next healthy, non-quota-exhausted key according to [mode].
-     * Automatically resets expired cooldowns and 60s quota windows, and rotates away from errored keys.
+     * Automatically resets expired cooldowns and 60s quota windows, rotates away from errored keys,
+     * and spreads parallel workers across distinct idle keys when [preferIdleKeys] is true.
      */
     suspend fun acquireKey(
         excludedIds: Set<String> = emptySet(),
-        mode: KeySelectionMode = _executionConfig.value.keySelectionMode
+        mode: KeySelectionMode = _executionConfig.value.keySelectionMode,
+        preferIdleKeys: Boolean = (mode != KeySelectionMode.PRIORITY_QUEUE)
     ): ApiKeyEntry? = mutex.withLock {
         val now = clockMs()
         val defaultRpm = _executionConfig.value.perKeyRpmLimit
@@ -597,7 +626,8 @@ class ApiKeyPoolManager(
                 entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
                 nextCooldown > now -> ApiKeyStatus.COOLDOWN
                 nextQuotaReset > now || nextWindowCount >= limit -> ApiKeyStatus.QUOTA_EXHAUSTED
-                entry.status == ApiKeyStatus.COOLDOWN || entry.status == ApiKeyStatus.QUOTA_EXHAUSTED -> ApiKeyStatus.READY
+                entry.inFlightCount > 0 -> ApiKeyStatus.ACTIVE
+                entry.status == ApiKeyStatus.COOLDOWN || entry.status == ApiKeyStatus.QUOTA_EXHAUSTED || entry.status == ApiKeyStatus.ACTIVE -> ApiKeyStatus.READY
                 else -> entry.status
             }
 
@@ -615,15 +645,24 @@ class ApiKeyPoolManager(
 
         val candidates = refreshed
             .filter { it.isAvailableAt(now) && it.id !in excludedIds }
-            .sortedWith(compareBy<ApiKeyEntry> { it.priority }.thenBy { it.consecutiveErrors }.thenBy { it.windowRequestCount })
+            .sortedWith(
+                compareBy<ApiKeyEntry> { if (preferIdleKeys) it.inFlightCount else 0 }
+                    .thenBy { it.priority }
+                    .thenBy { it.consecutiveErrors }
+                    .thenBy { it.windowRequestCount }
+            )
 
         if (candidates.isEmpty()) {
             _keys.value = refreshed
             return@withLock null
         }
 
+        val idleFiltered = if (preferIdleKeys) {
+            candidates.filter { it.inFlightCount == 0 }.ifEmpty { candidates }
+        } else candidates
+
         // Prefer healthy keys with zero consecutive errors when available
-        val healthyPool = candidates.filter { it.consecutiveErrors == 0 }.ifEmpty { candidates }
+        val healthyPool = idleFiltered.filter { it.consecutiveErrors == 0 }.ifEmpty { idleFiltered }
         val selected = when (mode) {
             KeySelectionMode.PRIORITY_QUEUE -> healthyPool.first()
             KeySelectionMode.ROUND_ROBIN, KeySelectionMode.CONTROLLED_CONCURRENT -> {
@@ -643,7 +682,8 @@ class ApiKeyPoolManager(
                     windowStartMs = activeStart,
                     windowRequestCount = nextCount,
                     quotaResetAtMs = if (saturatedNow) activeStart + 60_000L else entry.quotaResetAtMs,
-                    requestCount = entry.requestCount + 1
+                    requestCount = entry.requestCount + 1,
+                    inFlightCount = entry.inFlightCount + 1
                 )
             } else entry
         }
@@ -651,17 +691,53 @@ class ApiKeyPoolManager(
         updatedList.first { it.id == selected.id }
     }
 
-    suspend fun markSuccess(id: String) = mutex.withLock {
+    suspend fun releaseKey(id: String) = mutex.withLock {
         val now = clockMs()
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
+                val nextFlight = (entry.inFlightCount - 1).coerceAtLeast(0)
                 val restoredStatus = when {
+                    !entry.isEnabled -> entry.status
+                    entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
+                    entry.cooldownUntilMs > now -> ApiKeyStatus.COOLDOWN
+                    entry.isQuotaSaturated(now) -> ApiKeyStatus.QUOTA_EXHAUSTED
+                    nextFlight > 0 -> ApiKeyStatus.ACTIVE
+                    else -> ApiKeyStatus.READY
+                }
+                entry.copy(inFlightCount = nextFlight, status = restoredStatus)
+            } else entry
+        }
+    }
+
+    suspend fun releaseAllInFlight() = mutex.withLock {
+        val now = clockMs()
+        _keys.value = _keys.value.map { entry ->
+            if (entry.inFlightCount > 0 || entry.status == ApiKeyStatus.ACTIVE) {
+                val restoredStatus = when {
+                    entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
                     entry.cooldownUntilMs > now -> ApiKeyStatus.COOLDOWN
                     entry.isQuotaSaturated(now) -> ApiKeyStatus.QUOTA_EXHAUSTED
                     else -> ApiKeyStatus.READY
                 }
+                entry.copy(inFlightCount = 0, status = restoredStatus)
+            } else entry
+        }
+    }
+
+    suspend fun markSuccess(id: String) = mutex.withLock {
+        val now = clockMs()
+        _keys.value = _keys.value.map { entry ->
+            if (entry.id == id) {
+                val nextFlight = (entry.inFlightCount - 1).coerceAtLeast(0)
+                val restoredStatus = when {
+                    entry.cooldownUntilMs > now -> ApiKeyStatus.COOLDOWN
+                    entry.isQuotaSaturated(now) -> ApiKeyStatus.QUOTA_EXHAUSTED
+                    nextFlight > 0 -> ApiKeyStatus.ACTIVE
+                    else -> ApiKeyStatus.READY
+                }
                 entry.copy(
                     status = restoredStatus,
+                    inFlightCount = nextFlight,
                     consecutiveErrors = 0,
                     lastError = null,
                     successCount = entry.successCount + 1
@@ -673,6 +749,7 @@ class ApiKeyPoolManager(
     suspend fun markQuotaExhausted(id: String, resetDelayMs: Long, reason: String) = mutex.withLock {
         val now = clockMs()
         val until = now + resetDelayMs.coerceIn(10_000L, 180_000L)
+        val cleanReason = sanitizeSensitiveMessage(reason, 140)
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
                 val observedUsed = entry.effectiveWindowRequests(now)
@@ -685,28 +762,39 @@ class ApiKeyPoolManager(
                     minuteQuotaLimit = adaptiveLimit,
                     consecutiveErrors = entry.consecutiveErrors + 1,
                     errorCount = entry.errorCount + 1,
-                    lastError = reason.take(160)
+                    inFlightCount = (entry.inFlightCount - 1).coerceAtLeast(0),
+                    lastError = cleanReason
                 )
             } else entry
         }
     }
 
     suspend fun markCooldown(id: String, cooldownMs: Long, reason: String) = mutex.withLock {
-        val until = clockMs() + cooldownMs.coerceIn(4_000L, 180_000L)
+        val now = clockMs()
+        val cleanReason = sanitizeSensitiveMessage(reason, 140)
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
+                val nextConsecutive = entry.consecutiveErrors + 1
+                // Escalate cooldown if this key trips repeated consecutive errors (circuit-open cooldown)
+                val scaledMs = if (nextConsecutive >= 3) {
+                    maxOf(cooldownMs, 25_000L).coerceIn(15_000L, 180_000L)
+                } else {
+                    cooldownMs.coerceIn(4_000L, 180_000L)
+                }
                 entry.copy(
                     status = ApiKeyStatus.COOLDOWN,
-                    cooldownUntilMs = until,
-                    consecutiveErrors = entry.consecutiveErrors + 1,
+                    cooldownUntilMs = now + scaledMs,
+                    consecutiveErrors = nextConsecutive,
                     errorCount = entry.errorCount + 1,
-                    lastError = reason.take(160)
+                    inFlightCount = (entry.inFlightCount - 1).coerceAtLeast(0),
+                    lastError = cleanReason
                 )
             } else entry
         }
     }
 
     suspend fun markInvalid(id: String, reason: String) = mutex.withLock {
+        val cleanReason = sanitizeSensitiveMessage(reason, 140)
         val next = _keys.value.map { entry ->
             if (entry.id == id) {
                 entry.copy(
@@ -715,7 +803,8 @@ class ApiKeyPoolManager(
                     quotaResetAtMs = 0L,
                     consecutiveErrors = entry.consecutiveErrors + 1,
                     errorCount = entry.errorCount + 1,
-                    lastError = reason.take(160)
+                    inFlightCount = 0,
+                    lastError = cleanReason
                 )
             } else entry
         }
@@ -736,33 +825,38 @@ class ApiKeyPoolManager(
     }
 
     private fun loadFromVault(): List<ApiKeyEntry> {
-        val raw = storage.loadRaw() ?: return emptyList()
+        val raw = runCatching { storage.loadRaw() }.getOrNull() ?: return emptyList()
         return runCatching {
+            val defaultRpm = loadConfigFromVault().perKeyRpmLimit
             raw.lineSequence()
                 .map { it.trim() }
                 .filter { it.startsWith("V1\t") || it.startsWith("V2\t") }
                 .mapIndexedNotNull { idx, line ->
-                    val parts = line.split('\t')
-                    if (parts.size < 5) return@mapIndexedNotNull null
-                    val id = decodeHexUtf8(parts[1]).ifBlank { UUID.randomUUID().toString() }
-                    val label = decodeHexUtf8(parts[2]).ifBlank { "API Key #${idx + 1}" }
-                    val key = decodeHexUtf8(parts[3]).trim()
-                    if (key.isBlank()) return@mapIndexedNotNull null
-                    val enabled = parts[4] != "0"
-                    val priority = if (parts[0] == "V2" && parts.size >= 6) {
-                        parts[5].toIntOrNull()?.coerceIn(1, 99) ?: (idx + 1)
-                    } else {
-                        idx + 1
-                    }
-                    ApiKeyEntry(
-                        id = id,
-                        label = label,
-                        apiKey = key,
-                        priority = priority,
-                        isEnabled = enabled,
-                        status = ApiKeyStatus.READY
-                    )
+                    runCatching {
+                        val parts = line.split('\t')
+                        if (parts.size < 5) return@mapIndexedNotNull null
+                        val id = decodeHexUtf8(parts[1]).ifBlank { UUID.randomUUID().toString() }
+                        val label = decodeHexUtf8(parts[2]).ifBlank { "API Key #${idx + 1}" }
+                        val key = decodeHexUtf8(parts[3]).trim()
+                        if (key.length < 16) return@mapIndexedNotNull null
+                        val enabled = parts[4] != "0"
+                        val priority = if (parts[0] == "V2" && parts.size >= 6) {
+                            parts[5].toIntOrNull()?.coerceIn(1, 99) ?: (idx + 1)
+                        } else {
+                            idx + 1
+                        }
+                        ApiKeyEntry(
+                            id = id,
+                            label = label,
+                            apiKey = key,
+                            priority = priority,
+                            isEnabled = enabled,
+                            status = ApiKeyStatus.READY,
+                            minuteQuotaLimit = defaultRpm
+                        )
+                    }.getOrNull()
                 }
+                .distinctBy { it.apiKey }
                 .sortedBy { it.priority }
                 .toList()
         }.getOrDefault(emptyList())
@@ -783,35 +877,37 @@ class ApiKeyPoolManager(
     }
 
     private fun loadConfigFromVault(): AiExecutionConfig {
-        val raw = storage.loadConfigRaw() ?: return AiExecutionConfig()
-        val parts = raw.split('\t')
-        if (parts.size < 8 || (parts[0] != "CFG1" && parts[0] != "CFG2")) return AiExecutionConfig()
-        val model = GeminiModelCatalog.normalizeModel(parts[1])
-        val mode = runCatching { KeySelectionMode.valueOf(parts[2]) }.getOrDefault(KeySelectionMode.PRIORITY_QUEUE)
-        val preset = parts[3].takeIf { it != "NONE" }?.let { name ->
-            runCatching { EnginePreset.valueOf(name) }.getOrNull()
-        }
-        val concurrency = parts[4].toIntOrNull()?.coerceIn(1, 4) ?: 2
-        val batchSize = parts[5].toIntOrNull()?.coerceIn(1, 6) ?: 2
-        val delayMs = parts[6].toLongOrNull()?.coerceIn(0L, 5000L) ?: 400L
-        val timeoutMs = parts[7].toIntOrNull()?.coerceIn(12_000, 90_000) ?: 32_000
-        val switchModel = parts.getOrNull(8) != "0"
-        val spacingMs = parts.getOrNull(9)?.toLongOrNull()?.coerceIn(0L, 5_000L) ?: 750L
-        val retryBaseMs = parts.getOrNull(10)?.toLongOrNull()?.coerceIn(500L, 10_000L) ?: 1_500L
-        val rpmLimit = parts.getOrNull(11)?.toIntOrNull()?.coerceIn(3, 60) ?: 12
-        return AiExecutionConfig(
-            primaryModel = model,
-            keySelectionMode = mode,
-            activePreset = preset,
-            maxConcurrency = concurrency,
-            batchSize = batchSize,
-            interBatchDelayMs = delayMs,
-            requestSpacingMs = spacingMs,
-            retryBaseDelayMs = retryBaseMs,
-            perKeyRpmLimit = rpmLimit,
-            requestTimeoutMs = timeoutMs,
-            switchModelOnTransientError = switchModel
-        )
+        val raw = runCatching { storage.loadConfigRaw() }.getOrNull() ?: return AiExecutionConfig()
+        return runCatching {
+            val parts = raw.split('\t')
+            if (parts.size < 8 || (parts[0] != "CFG1" && parts[0] != "CFG2")) return AiExecutionConfig()
+            val model = GeminiModelCatalog.normalizeModel(parts[1])
+            val mode = runCatching { KeySelectionMode.valueOf(parts[2]) }.getOrDefault(KeySelectionMode.PRIORITY_QUEUE)
+            val preset = parts[3].takeIf { it != "NONE" }?.let { name ->
+                runCatching { EnginePreset.valueOf(name) }.getOrNull()
+            }
+            val concurrency = parts[4].toIntOrNull()?.coerceIn(1, 4) ?: 2
+            val batchSize = parts[5].toIntOrNull()?.coerceIn(1, 6) ?: 2
+            val delayMs = parts[6].toLongOrNull()?.coerceIn(0L, 5000L) ?: 400L
+            val timeoutMs = parts[7].toIntOrNull()?.coerceIn(12_000, 90_000) ?: 32_000
+            val switchModel = parts.getOrNull(8) != "0"
+            val spacingMs = parts.getOrNull(9)?.toLongOrNull()?.coerceIn(0L, 5_000L) ?: 750L
+            val retryBaseMs = parts.getOrNull(10)?.toLongOrNull()?.coerceIn(500L, 10_000L) ?: 1_500L
+            val rpmLimit = parts.getOrNull(11)?.toIntOrNull()?.coerceIn(3, 60) ?: 12
+            AiExecutionConfig(
+                primaryModel = model,
+                keySelectionMode = mode,
+                activePreset = preset,
+                maxConcurrency = concurrency,
+                batchSize = batchSize,
+                interBatchDelayMs = delayMs,
+                requestSpacingMs = spacingMs,
+                retryBaseDelayMs = retryBaseMs,
+                perKeyRpmLimit = rpmLimit,
+                requestTimeoutMs = timeoutMs,
+                switchModelOnTransientError = switchModel
+            )
+        }.getOrDefault(AiExecutionConfig())
     }
 
     private fun persistConfigToVault(cfg: AiExecutionConfig) {

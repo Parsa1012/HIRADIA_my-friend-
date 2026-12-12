@@ -61,6 +61,7 @@ fun SettingsScreen(
     darkMode: Boolean,
     apiKeys: List<ApiKeyEntry>,
     executionConfig: AiExecutionConfig,
+    isTestingAllKeys: Boolean = false,
     onUpdateSettings: (ProjectSettings) -> Unit,
     onToggleUiLanguage: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
@@ -73,6 +74,7 @@ fun SettingsScreen(
     onToggleApiKey: (String, Boolean) -> Unit,
     onRemoveApiKey: (String) -> Unit,
     onTestApiKey: (String) -> Unit,
+    onTestAllApiKeys: () -> Unit = {},
     onClearCooldowns: () -> Unit
 ) {
     val strings = LocalAppStrings.current
@@ -135,12 +137,14 @@ fun SettingsScreen(
                     apiKeys = apiKeys,
                     activeModelName = executionConfig.primaryModel,
                     uiLanguage = uiLanguage,
+                    isTestingAllKeys = isTestingAllKeys,
                     onAddKeys = onAddApiKeys,
                     onUpdateKey = onUpdateApiKey,
                     onMovePriority = onMoveKeyPriority,
                     onToggleKey = onToggleApiKey,
                     onRemoveKey = onRemoveApiKey,
                     onTestKey = onTestApiKey,
+                    onTestAllKeys = onTestAllApiKeys,
                     onClearCooldowns = onClearCooldowns
                 )
             }
