@@ -6,10 +6,12 @@ import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.HiradiaApplication
+import com.example.ai.ScientificDiagramRenderer
 import com.example.ai.sanitizeSensitiveMessage
 import com.example.export.PdfExporter
 import com.example.export.PptxExporter
 import com.example.localization.UiLanguage
+import com.example.model.ImageStrategy
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
 import com.example.model.OutlineSection
@@ -63,6 +65,7 @@ class HiradiaViewModel @JvmOverloads constructor(
     private val restClient = app.restClient
     private val aiEngine = app.aiEngine
     private val analysisCoordinator = app.analysisCoordinator
+    private val diagramRenderer = ScientificDiagramRenderer(application)
     private val pptxExporter = PptxExporter(application)
     private val pdfExporter = PdfExporter(application)
 
@@ -579,44 +582,144 @@ class HiradiaViewModel @JvmOverloads constructor(
                 _failedSlideSectionIds.value = result.failedSectionIds
                 onComplete()
 
-                // Run optional scientific illustrations incrementally without blocking Slide Studio entry
-                val strategyName = proj.settings.imageStrategy.name
-                if (strategyName == "GENERATE_NEW" || strategyName == "COMBINATION") {
-                    val candidates = slides.withIndex()
-                        .filter { it.value.imagePrompt.isNotBlank() && it.value.imagePath == null }
-                        .take(2)
-                    if (candidates.isNotEmpty()) {
-                        val mutable = slides.toMutableList()
-                        candidates.forEachIndexed { cIdx, indexedSlide ->
-                            _taskState.value = TaskUiState.Running(
-                                if (isFa) "تولید تصویرسازی علمی ${cIdx + 1} از ${candidates.size}..."
-                                else "Generating scientific illustration ${cIdx + 1}/${candidates.size}...",
-                                0.86f + cIdx * 0.06f
-                            )
+                // Synthesize / enhance / render visuals for content slides without silent drops
+                val strategy = proj.settings.imageStrategy
+                val mutableSlides = slides.toMutableList()
+                val visualCandidates = mutableSlides.withIndex()
+                    .filter { (_, s) ->
+                        s.layoutType != SlideLayoutType.TITLE_COVER &&
+                            s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS &&
+                            s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES &&
+                            (s.imagePrompt.isNotBlank() ||
+                                s.layoutType == SlideLayoutType.DIAGRAM_FOCUS ||
+                                s.layoutType == SlideLayoutType.PROCESS_STEPS ||
+                                s.layoutType == SlideLayoutType.COMPARISON_TABLE ||
+                                !s.originalImagePath.isNullOrBlank())
+                    }
+                    .take(5)
+
+                var aiVisualCount = 0
+                var schematicCount = 0
+                var lastVisualWarning: String? = null
+
+                if (visualCandidates.isNotEmpty()) {
+                    val discipline = outline.detectedDiscipline.ifBlank { outline.mainSubject }
+                    visualCandidates.forEachIndexed { cIdx, indexedSlide ->
+                        val s = mutableSlides[indexedSlide.index]
+                        val stepFrac = 0.85f + 0.14f * ((cIdx + 1).toFloat() / visualCandidates.size.toFloat())
+                        _taskState.value = TaskUiState.Running(
+                            if (isFa) "تولید و آماده‌سازی گرافیک علمی اسلاید ${indexedSlide.index + 1} (${cIdx + 1} از ${visualCandidates.size})..."
+                            else "Synthesizing scientific visual ${cIdx + 1}/${visualCandidates.size}...",
+                            stepFrac
+                        )
+
+                        var attachedPath: String? = s.imagePath
+                        var markedAi = s.isAiGeneratedImage
+                        var slideWarning: String? = null
+
+                        val shouldTryEnhance = (strategy == ImageStrategy.IMPROVE_EXISTING ||
+                            strategy == ImageStrategy.RECREATE_DIAGRAMS ||
+                            (strategy == ImageStrategy.COMBINATION && s.layoutType == SlideLayoutType.DIAGRAM_FOCUS)) &&
+                            !s.originalImagePath.isNullOrBlank()
+
+                        val shouldTryGenerate = (strategy == ImageStrategy.GENERATE_NEW ||
+                            strategy == ImageStrategy.COMBINATION ||
+                            strategy == ImageStrategy.RECREATE_DIAGRAMS) &&
+                            !shouldTryEnhance
+
+                        if (shouldTryEnhance && !s.originalImagePath.isNullOrBlank()) {
                             runCatching {
-                                aiEngine.generateScientificIllustration(
-                                    subjectPrompt = indexedSlide.value.imagePrompt,
-                                    discipline = outline.detectedDiscipline.ifBlank { outline.mainSubject },
+                                aiEngine.enhanceOrRecreateDiagram(
+                                    originalPath = s.originalImagePath,
+                                    slideTitle = s.title,
+                                    caption = s.imageCaption.ifBlank { s.title },
                                     deckLanguage = proj.settings.deckLanguage
                                 )
-                            }.onSuccess { imgPath ->
-                                mutable[indexedSlide.index] = mutable[indexedSlide.index].copy(
-                                    imagePath = imgPath,
-                                    isAiGeneratedImage = true
-                                )
-                                updateAndPersist(_currentProject.value.copy(slides = mutable.toList()))
+                            }.onSuccess { path ->
+                                attachedPath = path
+                                markedAi = true
+                                aiVisualCount++
                             }.onFailure { err ->
-                                Log.w(TAG, "Optional auto-illustration failed: ${err.message}")
+                                val cleanErr = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                lastVisualWarning = cleanErr
+                                appendLiveLog("بهبود تصویر اسلاید ${indexedSlide.index + 1} انجام نشد ($cleanErr)؛ رسم دیاگرام شماتیک جایگزین...")
+                            }
+                        } else if (shouldTryGenerate) {
+                            val effectivePrompt = s.imagePrompt.ifBlank {
+                                "${s.title}: ${s.subtitle}. ${s.bullets.take(3).joinToString("; ")}"
+                            }
+                            runCatching {
+                                aiEngine.generateScientificIllustration(
+                                    subjectPrompt = effectivePrompt,
+                                    discipline = discipline,
+                                    deckLanguage = proj.settings.deckLanguage
+                                )
+                            }.onSuccess { path ->
+                                attachedPath = path
+                                markedAi = true
+                                aiVisualCount++
+                            }.onFailure { err ->
+                                val cleanErr = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                lastVisualWarning = cleanErr
+                                appendLiveLog("تصویرسازی ابری اسلاید ${indexedSlide.index + 1} ناموفق بود ($cleanErr)؛ تولید نمودار شماتیک محلی...")
                             }
                         }
-                        slides = mutable
+
+                        // Deterministic high-resolution schematic diagram fallback whenever no image was produced
+                        if (attachedPath.isNullOrBlank()) {
+                            val schematicPath = runCatching {
+                                diagramRenderer.renderSlideSchematic(
+                                    slide = s,
+                                    style = proj.settings.presentationStyle,
+                                    language = proj.settings.deckLanguage
+                                )
+                            }.getOrNull()
+                            if (!schematicPath.isNullOrBlank()) {
+                                attachedPath = schematicPath
+                                markedAi = false
+                                schematicCount++
+                                if (lastVisualWarning != null && strategy != ImageStrategy.PRESERVE_ORIGINAL) {
+                                    slideWarning = if (isFa) {
+                                        "نمودار شماتیک علمی ساخته شد (تولید ابری در این کلید در دسترس نبود: $lastVisualWarning)"
+                                    } else {
+                                        "Structured scientific schematic rendered (cloud image unavailable: $lastVisualWarning)"
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!attachedPath.isNullOrBlank()) {
+                            mutableSlides[indexedSlide.index] = s.copy(
+                                imagePath = attachedPath,
+                                imageCaption = s.imageCaption.ifBlank { s.title },
+                                isAiGeneratedImage = markedAi,
+                                imageWarning = slideWarning
+                            )
+                            updateAndPersist(_currentProject.value.copy(slides = mutableSlides.toList()))
+                        }
                     }
+                    slides = mutableSlides.toList()
                 }
 
                 if (result.failedSectionIds.isEmpty()) {
+                    val visualSummaryFa = when {
+                        aiVisualCount > 0 && schematicCount > 0 -> "$aiVisualCount تصویر هوش مصنوعی و $schematicCount دیاگرام شماتیک"
+                        aiVisualCount > 0 -> "$aiVisualCount تصویر علمی هوش مصنوعی"
+                        schematicCount > 0 -> "$schematicCount نمودار شماتیک علمی"
+                        else -> ""
+                    }
+                    val visualSummaryEn = when {
+                        aiVisualCount > 0 && schematicCount > 0 -> "$aiVisualCount AI visuals + $schematicCount schematics"
+                        aiVisualCount > 0 -> "$aiVisualCount AI visuals"
+                        schematicCount > 0 -> "$schematicCount scientific schematics"
+                        else -> ""
+                    }
                     _taskState.value = TaskUiState.Success(
-                        if (isFa) "${slides.size} اسلاید علمی با موفقیت ساخته شد و در استودیو آماده است."
-                        else "Generated ${slides.size} academic slides."
+                        if (isFa) {
+                            "${slides.size} اسلاید علمی ساخته شد" + if (visualSummaryFa.isNotBlank()) " ($visualSummaryFa)." else "."
+                        } else {
+                            "Generated ${slides.size} academic slides" + if (visualSummaryEn.isNotBlank()) " ($visualSummaryEn)." else "."
+                        }
                     )
                 } else {
                     val failedNames = result.failedSectionTitles.take(2).joinToString("، ")
@@ -832,10 +935,12 @@ class HiradiaViewModel @JvmOverloads constructor(
                     imagePath = path,
                     imagePrompt = promptToUse,
                     imageCaption = slide.imageCaption.ifBlank { slide.title },
-                    isAiGeneratedImage = true
+                    isAiGeneratedImage = true,
+                    imageWarning = null
                 )
                 val next = proj.slides.toMutableList().apply { set(index, updated) }
                 updateAndPersist(proj.copy(slides = next))
+                appendLiveLog("تصویر علمی اسلاید ${index + 1} تولید شد.")
                 _taskState.value = TaskUiState.Success(
                     if (isFa) "تصویرسازی علمی با موفقیت تولید شد." else "Scientific illustration generated."
                 )
@@ -848,11 +953,11 @@ class HiradiaViewModel @JvmOverloads constructor(
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Image generation failed", e)
-                _taskState.value = TaskUiState.Error(
-                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
-                        if (isFa) "تولید تصویر ناموفق بود." else "Image generation failed."
-                    }
-                )
+                val errMsg = sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
+                    if (isFa) "تولید تصویر ناموفق بود." else "Image generation failed."
+                }
+                appendLiveLog("خطای تولید تصویر اسلاید ${index + 1}: $errMsg")
+                _taskState.value = TaskUiState.Error(errMsg)
             }
         }
     }
@@ -880,10 +985,12 @@ class HiradiaViewModel @JvmOverloads constructor(
                 val updated = slide.copy(
                     originalImagePath = orig,
                     imagePath = path,
-                    isAiGeneratedImage = true
+                    isAiGeneratedImage = true,
+                    imageWarning = null
                 )
                 val next = proj.slides.toMutableList().apply { set(index, updated) }
                 updateAndPersist(proj.copy(slides = next))
+                appendLiveLog("دیاگرام اسلاید ${index + 1} بازسازی شد.")
                 _taskState.value = TaskUiState.Success(
                     if (isFa) "دیاگرام بازسازی شد؛ از گزینه مقایسه برای بررسی قبل و بعد استفاده کنید."
                     else "Diagram reconstructed. Use Compare to inspect Original vs Improved."

@@ -1,11 +1,14 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,15 +23,20 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Description
+import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Preview
 import androidx.compose.material.icons.rounded.Science
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -42,6 +50,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -69,6 +78,7 @@ import com.example.ui.theme.ScientificWarning
 import com.example.ui.theme.ScientificWarningBg
 import java.io.File
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun UploadAndOutlineScreen(
     project: HiradiaProject,
@@ -91,22 +101,53 @@ fun UploadAndOutlineScreen(
     onRetryFailedSections: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
     var previewDoc by remember { mutableStateOf<UploadedDocItem?>(null) }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.widthIn(max = 780.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            // Project Title + Quick Generation Config Ribbon
             item {
-                OutlinedTextField(
-                    value = project.title,
-                    onValueChange = onProjectTitleChange,
-                    label = { Text(strings.projectTitleLabel) },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth().testTag("project_title_input")
-                )
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = project.title,
+                            onValueChange = onProjectTitleChange,
+                            label = { Text(strings.projectTitleLabel) },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("project_title_input")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                MetaPill(if (isFa) project.settings.contentLevel.titleFa else project.settings.contentLevel.titleEn)
+                                MetaPill(if (isFa) project.settings.writingStyle.titleFa else project.settings.writingStyle.titleEn)
+                                MetaPill(if (isFa) project.settings.imageStrategy.titleFa else project.settings.imageStrategy.titleEn)
+                            }
+                            TextButton(onClick = onOpenApiKeysSettings) {
+                                Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.navSettings, style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -129,7 +170,7 @@ fun UploadAndOutlineScreen(
 
             items(project.documents, key = { it.id }) { doc ->
                 Card(
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                     modifier = Modifier.fillMaxWidth()
@@ -137,14 +178,15 @@ fun UploadAndOutlineScreen(
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
+                                color = MaterialTheme.colorScheme.primary,
                                 shape = RoundedCornerShape(10.dp)
                             ) {
                                 Text(
                                     text = doc.format.label,
                                     style = MaterialTheme.typography.labelMedium,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(10.dp))
@@ -188,14 +230,14 @@ fun UploadAndOutlineScreen(
 
                         if (doc.pageImagePaths.isNotEmpty()) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(doc.pageImagePaths.take(6)) { imgPath ->
+                                items(doc.pageImagePaths.take(8)) { imgPath ->
                                     AsyncImage(
                                         model = File(imgPath),
                                         contentDescription = doc.name,
                                         contentScale = ContentScale.Crop,
                                         modifier = Modifier
-                                            .size(64.dp, 84.dp)
-                                            .clip(RoundedCornerShape(8.dp))
+                                            .size(66.dp, 88.dp)
+                                            .clip(RoundedCornerShape(10.dp))
                                             .clickable { previewDoc = doc }
                                     )
                                 }
@@ -256,20 +298,33 @@ fun UploadAndOutlineScreen(
             if (outline != null) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(18.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "${outline.mainSubject} (${outline.detectedDiscipline})",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(outline.summary, style = MaterialTheme.typography.bodySmall)
+                        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = outline.mainSubject.ifBlank { project.title },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (outline.detectedDiscipline.isNotBlank()) {
+                                    MetaPill(outline.detectedDiscipline)
+                                }
+                            }
+                            if (outline.summary.isNotBlank()) {
+                                Text(outline.summary, style = MaterialTheme.typography.bodySmall)
+                            }
                             if (outline.visualElementsDetected.isNotEmpty()) {
                                 Text(
-                                    text = "Diagrams/Tables: ${outline.visualElementsDetected.joinToString(", ")}",
+                                    text = "${if (isFa) "دیاگرام و جدول شناسایی‌شده:" else "Visuals Detected:"} ${outline.visualElementsDetected.joinToString(", ")}",
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.primary
                                 )
@@ -299,89 +354,32 @@ fun UploadAndOutlineScreen(
                     }
                 }
 
-                items(outline.sections, key = { it.id }) { section ->
-                    Card(
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Checkbox(
-                                    checked = section.included,
-                                    onCheckedChange = { onUpdateSection(section.copy(included = it)) }
-                                )
-                                OutlinedTextField(
-                                    value = section.title,
-                                    onValueChange = { onUpdateSection(section.copy(title = it)) },
-                                    label = { Text(strings.editSlideTitle) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(
-                                    onClick = { onRemoveSection(section.id) },
-                                    modifier = Modifier.size(48.dp)
-                                ) {
-                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error)
-                                }
-                            }
-                            if (section.subtitle.isNotBlank()) {
-                                Text(
-                                    text = section.subtitle,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                OutlinedTextField(
-                                    value = section.pageRef,
-                                    onValueChange = { onUpdateSection(section.copy(pageRef = it)) },
-                                    label = { Text(strings.sourcePagePrefix) },
-                                    singleLine = true,
-                                    modifier = Modifier.weight(0.35f)
-                                )
-                                OutlinedTextField(
-                                    value = section.keyConcepts.joinToString(", "),
-                                    onValueChange = { raw ->
-                                        onUpdateSection(section.copy(keyConcepts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
-                                    },
-                                    label = { Text(if (uiLanguage == UiLanguage.FA) "مفاهیم کلیدی" else "Concepts") },
-                                    modifier = Modifier.weight(0.65f)
-                                )
-                            }
-                            if (section.isUncertain) {
-                                Surface(
-                                    color = ScientificWarningBg,
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "${strings.uncertainBadge}: ${section.uncertaintyNote}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = ScientificWarning,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
+                itemsIndexed(outline.sections, key = { _, s -> s.id }) { idx, section ->
+                    OutlineSectionExpandableCard(
+                        index = idx + 1,
+                        section = section,
+                        isFa = isFa,
+                        editTitleLabel = strings.editSlideTitle,
+                        pagePrefixLabel = strings.sourcePagePrefix,
+                        uncertainBadge = strings.uncertainBadge,
+                        deleteLabel = strings.deleteLabel,
+                        onUpdateSection = onUpdateSection,
+                        onRemoveSection = { onRemoveSection(section.id) }
+                    )
                 }
 
                 if (outline.terminology.isNotEmpty()) {
                     item {
                         Text(strings.keyTermsTitle, style = MaterialTheme.typography.titleMedium)
                     }
-                    items(outline.terminology.take(12)) { term ->
+                    items(outline.terminology.take(14)) { term ->
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.padding(12.dp)) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = listOfNotNull(
                                         term.persian.takeIf { it.isNotBlank() },
@@ -392,7 +390,7 @@ fun UploadAndOutlineScreen(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                                 if (term.definition.isNotBlank()) {
-                                    Text(term.definition, style = MaterialTheme.typography.bodySmall)
+                                    Text(term.definition, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 }
                             }
                         }
@@ -415,11 +413,11 @@ fun UploadAndOutlineScreen(
                 item {
                     Button(
                         onClick = onGenerateDeck,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 54.dp).testTag("generate_deck_button")
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("generate_deck_button")
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.generateDeckBtn)
+                        Text(strings.generateDeckBtn, style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }
@@ -429,7 +427,7 @@ fun UploadAndOutlineScreen(
     previewDoc?.let { doc ->
         Dialog(onDismissRequest = { previewDoc = null }) {
             Surface(
-                shape = RoundedCornerShape(20.dp),
+                shape = RoundedCornerShape(22.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -444,7 +442,7 @@ fun UploadAndOutlineScreen(
                                     contentScale = ContentScale.Fit,
                                     modifier = Modifier
                                         .size(220.dp, 280.dp)
-                                        .clip(RoundedCornerShape(10.dp))
+                                        .clip(RoundedCornerShape(12.dp))
                                         .background(MaterialTheme.colorScheme.surfaceVariant)
                                 )
                             }
@@ -462,5 +460,188 @@ fun UploadAndOutlineScreen(
                 }
             }
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun OutlineSectionExpandableCard(
+    index: Int,
+    section: OutlineSection,
+    isFa: Boolean,
+    editTitleLabel: String,
+    pagePrefixLabel: String,
+    uncertainBadge: String,
+    deleteLabel: String,
+    onUpdateSection: (OutlineSection) -> Unit,
+    onRemoveSection: () -> Unit
+) {
+    var editingExpanded by remember(section.id) { mutableStateOf(false) }
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (section.included) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.55f)
+        ),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (editingExpanded) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+        ),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth().clickable { editingExpanded = !editingExpanded }
+            ) {
+                Checkbox(
+                    checked = section.included,
+                    onCheckedChange = { onUpdateSection(section.copy(included = it)) }
+                )
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.size(28.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = index.toString().padStart(2, '0'),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = section.title.ifBlank { editTitleLabel },
+                        style = MaterialTheme.typography.titleSmall,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (section.pageRef.isNotBlank()) {
+                        Text(
+                            text = "$pagePrefixLabel ${section.pageRef}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                }
+                IconButton(onClick = { editingExpanded = !editingExpanded }, modifier = Modifier.size(44.dp)) {
+                    Icon(
+                        imageVector = if (editingExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Edit,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(onClick = onRemoveSection, modifier = Modifier.size(44.dp)) {
+                    Icon(Icons.Rounded.DeleteOutline, contentDescription = deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
+                }
+            }
+
+            if (section.subtitle.isNotBlank()) {
+                Text(
+                    text = section.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = if (editingExpanded) 6 else 3,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                )
+            }
+
+            if (section.keyConcepts.isNotEmpty() && !editingExpanded) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(horizontal = 6.dp)
+                ) {
+                    section.keyConcepts.take(4).forEach { concept ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text(
+                                text = concept,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = editingExpanded) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                    OutlinedTextField(
+                        value = section.title,
+                        onValueChange = { onUpdateSection(section.copy(title = it)) },
+                        label = { Text(editTitleLabel) },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = section.subtitle,
+                        onValueChange = { onUpdateSection(section.copy(subtitle = it)) },
+                        label = { Text(if (isFa) "خلاصه و نکته کلیدی بخش" else "Section Summary") },
+                        minLines = 2,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = section.pageRef,
+                            onValueChange = { onUpdateSection(section.copy(pageRef = it)) },
+                            label = { Text(pagePrefixLabel) },
+                            singleLine = true,
+                            modifier = Modifier.weight(0.35f)
+                        )
+                        OutlinedTextField(
+                            value = section.keyConcepts.joinToString(", "),
+                            onValueChange = { raw ->
+                                onUpdateSection(section.copy(keyConcepts = raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }))
+                            },
+                            label = { Text(if (isFa) "مفاهیم کلیدی" else "Concepts") },
+                            modifier = Modifier.weight(0.65f)
+                        )
+                    }
+                }
+            }
+
+            if (section.isUncertain) {
+                Surface(
+                    color = ScientificWarningBg,
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "$uncertainBadge: ${section.uncertaintyNote}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ScientificWarning,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun MetaPill(text: String) {
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.primary,
+            fontWeight = FontWeight.Medium,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+        )
     }
 }

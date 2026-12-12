@@ -179,6 +179,7 @@ class ScientificAiEngine(
         requestLabel: String = "JSON",
         preferIdleKeys: Boolean = false,
         minTimeoutMs: Int = 0,
+        temperature: Double = 0.22,
         onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
         onLog: (String) -> Unit = {}
@@ -199,6 +200,7 @@ class ScientificAiEngine(
                     images = images,
                     responseSchemaJson = restSchema,
                     timeoutMs = timeoutMs,
+                    temperature = temperature,
                     keyId = keyId
                 )
             }
@@ -425,6 +427,24 @@ class ScientificAiEngine(
                     eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
                 }
                 delay(retryWaitMs)
+            } catch (e: InvalidRequestException) {
+                lastException = e
+                onRetry()
+                if (modelIdx + 1 < modelChain.size) {
+                    modelIdx++
+                    triedKeysInRound.clear()
+                    eventLogger.log(
+                        AiEventSeverity.WARN,
+                        "ModelRouter",
+                        "مدل $modelForCall درخواست را نپذیرفت (400) ← سوییچ به ${modelChain[modelIdx]}",
+                        e,
+                        onLog
+                    )
+                    delay(800L)
+                } else {
+                    eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
+                    throw e
+                }
             } catch (e: UpstreamServerException) {
                 lastException = e
                 onRetry()
@@ -661,8 +681,8 @@ class ScientificAiEngine(
                                             unit.imagePaths.forEach { path ->
                                                 val opt = documentProcessor.optimizeImageForUploadBytes(
                                                     path,
-                                                    maxDim = if (multiImage) 920 else 1024,
-                                                    maxBytes = if (multiImage) 135_000 else 200_000
+                                                    maxDim = if (multiImage) 1240 else 1440,
+                                                    maxBytes = if (multiImage) 240_000 else 360_000
                                                 )
                                                 if (opt != null) {
                                                     inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
@@ -670,7 +690,7 @@ class ScientificAiEngine(
                                             }
                                         } else {
                                             unit.imagePaths.take(2).forEach { path ->
-                                                documentProcessor.loadScaledBitmap(path, 900)?.let { fbBitmaps += it }
+                                                documentProcessor.loadScaledBitmap(path, 1150)?.let { fbBitmaps += it }
                                             }
                                         }
                                     }
@@ -701,7 +721,8 @@ class ScientificAiEngine(
                                         firebaseSchema = AiSchemasAndParsers.outlineSchema,
                                         requestLabel = unit.label,
                                         preferIdleKeys = concurrency > 1,
-                                        minTimeoutMs = if (multiImage) 38_000 else 32_000,
+                                        minTimeoutMs = if (multiImage) 42_000 else 34_000,
+                                        temperature = 0.15,
                                         onKeyAssigned = { keyLabel, modelUsed ->
                                             latestKeyLabel.set(keyLabel)
                                             latestModelName.set(modelUsed)
@@ -839,15 +860,23 @@ class ScientificAiEngine(
         }
 
         val rulesHeader = buildString {
-            appendLine("You are HIRADIA Scientific Document Architect.")
-            appendLine("GOAL: Produce clean, logically grouped ACADEMIC SECTIONS/TOPICS (NOT fragmented single-word glossary stubs).")
-            appendLine("RULES:")
-            appendLine("1. Group related paragraphs/pages into coherent academic headings in 'sections[]', each with a concise 1-2 sentence academic summary in 'subtitle', structured 'keyConcepts', 'processes', 'equationsOrTables', and 'pageRef'.")
-            appendLine("2. Put vocabulary/definitions in 'terminology[]' (persian, english, latin, definition) — do NOT emit individual vocabulary terms as separate sections.")
-            appendLine("3. Never fabricate facts, citations, formulas, or numbers. Mark genuinely unreadable scans with isUncertain=true.")
-            appendLine("4. Content Depth: $detailGuide")
-            appendLine("5. Writing Style: $styleGuide")
-            appendLine("6. Language: $langGuide")
+            appendLine("You are HIRADIA Senior Scientific Document Architect & Academic Editor.")
+            appendLine("GOAL: Deeply read every paragraph, figure, table, and formula on the pages and extract coherent, high-yield ACADEMIC SECTIONS/TOPICS + crisp empirical insights (NEVER fragmented single-word stubs or superficial summaries).")
+            appendLine("STRICT EXTRACTION RULES:")
+            appendLine("1. Identify genuine academic themes/subsections in 'sections[]'. Each section MUST have:")
+            appendLine("   - 'title': clean academic heading (with hierarchical structure if helpful).")
+            appendLine("   - 'subtitle': a sharp 1-2 sentence thesis/takeaway explaining WHY this topic matters and its core conclusion or clinical/experimental insight.")
+            appendLine("   - 'keyConcepts': 3-6 substantive analytical insights (format as 'Concept: crisp mechanism/distinction/quantitative takeaway', preserving exact numbers, units, and experimental thresholds).")
+            appendLine("   - 'processes': ordered cause-and-effect steps if a pathway, method, lifecycle, or derivation appears.")
+            appendLine("   - 'equationsOrTables': exact chemical/math formulas, experimental comparisons, or tabular variables observed.")
+            appendLine("   - 'visualCue': concrete description of any chart, schematic, micrograph, or anatomical diagram on those pages (axes, labels, arrows, visual structure).")
+            appendLine("   - 'pageRef': accurate page range (e.g., '3-4').")
+            appendLine("2. Extract measurable learning outcomes in 'learningObjectives[]' and key bibliography/source markers in 'sourceReferences[]'.")
+            appendLine("3. Put vocabulary/taxonomy definitions in 'terminology[]' (persian, english, latin, definition) — do NOT emit lone vocabulary words as sections.")
+            appendLine("4. Never fabricate facts, citations, numbers, or unreadable passages. Mark genuinely blurry/illegible areas with isUncertain=true and explain in uncertaintyNote.")
+            appendLine("5. Content Depth: $detailGuide")
+            appendLine("6. Writing Style: $styleGuide")
+            appendLine("7. Language: $langGuide")
         }
 
         val pagesPerUnit = when {
@@ -1077,7 +1106,8 @@ class ScientificAiEngine(
                                 firebaseSchema = AiSchemasAndParsers.deckSchema,
                                 requestLabel = "Slides ${batch.batchIndex + 1}/${batches.size}",
                                 preferIdleKeys = concurrency > 1,
-                                minTimeoutMs = 45_000,
+                                minTimeoutMs = 48_000,
+                                temperature = 0.35,
                                 onLog = { msg ->
                                     eventLogger.log(AiEventSeverity.INFO, "SlideBuilder", msg)
                                 }
@@ -1167,48 +1197,54 @@ class ScientificAiEngine(
         totalBatches: Int
     ): String = buildString {
         val depthRule = when (settings.contentLevel) {
-            ContentLevel.CONCISE -> "Concise high-impact bullets (3-4 short bullets per slide, short 1-sentence bodyParagraph)."
-            ContentLevel.STANDARD -> "Balanced academic slide density (4 bullets max + crisp explanatory bodyParagraph)."
-            ContentLevel.DETAILED -> "Detailed scientific slide density (4-5 information-rich bullets + thorough bodyParagraph & speakerNotes)."
-            ContentLevel.VERY_DETAILED -> "Comprehensive academic presentation + rich speakerNotes preserving equations, caveats, and mechanisms."
+            ContentLevel.CONCISE -> "High-yield synthesis: 3-4 crisp analytical bullets + 1-2 sentence synthesis paragraph."
+            ContentLevel.STANDARD -> "Balanced university lecture deck: 4 analytical bullets (Concept: precise mechanism/detail) + clear 2-sentence explanatory bodyParagraph."
+            ContentLevel.DETAILED -> "Detailed scientific slide prose: 4-5 evidence-backed bullets preserving quantitative thresholds, mechanisms, and caveats + thorough 2-3 sentence bodyParagraph & lecturer speakerNotes."
+            ContentLevel.VERY_DETAILED -> "Comprehensive graduate-level deck: deep mechanism breakdown, formulas/comparisons, rich bodyParagraph, and detailed speakerNotes."
         }
         val langRule = when (settings.deckLanguage) {
-            DeckLanguage.PERSIAN -> "Write ALL slide titles, subtitles, bullets, bodyParagraph, processSteps, and speakerNotes in natural academic Persian (RTL). Keep chemical/math formulas accurate."
-            DeckLanguage.ENGLISH -> "Write ALL slide content in formal academic English (LTR)."
-            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write natural academic Persian (RTL) prose and format key scientific terms cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem)."
+            DeckLanguage.PERSIAN -> "Write ALL slide titles, subtitles, bullets, bodyParagraph, processSteps, tableHeaders/tableRows, imageCaption, and speakerNotes in eloquent, publication-grade academic Persian (RTL). Keep universal chemical/math formulas accurate."
+            DeckLanguage.ENGLISH -> "Write ALL slide content in publication-grade formal academic English (LTR)."
+            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write eloquent academic Persian (RTL) prose and format key scientific terms cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem). Keep imagePrompt in clear English for the illustration engine."
         }
 
-        appendLine("You are HIRADIA Scientific Rewriting & Slide Architecture Engine.")
-        appendLine("Generate ~${batch.targetSlideCount} structured JSON slides for Batch ${batch.batchIndex + 1}/$totalBatches.")
-        appendLine("STRICT REQUIREMENTS:")
+        appendLine("You are HIRADIA Senior Academic Presentation Author & Scientific Illustrator.")
+        appendLine("Generate ~${batch.targetSlideCount} cohesive, insightful JSON slides for Batch ${batch.batchIndex + 1}/$totalBatches.")
+        appendLine("QUALITY & STRUCTURE MANDATES:")
         appendLine("- Return valid JSON matching schema {\"slides\": [...]} ONLY.")
         appendLine("- Writing mode: ${settings.writingStyle.name}. Depth: $depthRule")
         appendLine("- Language: $langRule")
-        appendLine("- Never fabricate scientific facts, numbers, or citations. Preserve sourcePageRef cleanly.")
-        appendLine("- Avoid text overflow: max 5 concise bullets per slide.")
-        appendLine("- Use layoutType variety: CONCEPT_EXPLANATION, PROCESS_STEPS (when processes exist), COMPARISON_TABLE (if includeComparisonTables=${settings.includeComparisonTables} and comparison data exists), DIAGRAM_FOCUS (when visualCue is rich).")
+        appendLine("- NEVER produce generic filler, vague one-word bullets, or fabricated facts/numbers. Every bullet must communicate a concrete mechanism, distinction, formula, or empirical insight formatted cleanly (e.g., 'اصل کلیدی: توضیح کامل علمی...').")
+        appendLine("- Populate 'bodyParagraph' on content slides with 2-3 cohesive academic sentences connecting the ideas (NOT empty).")
+        appendLine("- Populate 'speakerNotes' with practical lecture commentary or exam/clinical takeaway tips.")
+        appendLine("- Use layoutType diversity matched to content:")
+        appendLine("  * PROCESS_STEPS: populate 3-5 ordered 'processSteps' when sequential stages/mechanisms exist.")
+        appendLine("  * COMPARISON_TABLE: when comparing structures, methods, or parameters (includeComparisonTables=${settings.includeComparisonTables}), populate 'tableHeaders' (2-4 cols) and 'tableRows' (2-4 rows).")
+        appendLine("  * DIAGRAM_FOCUS & CONCEPT_EXPLANATION: pair clear bullets with visual explanation.")
+        appendLine("- VISUAL SYNTHESIS MANDATE: On at least half of content slides (especially CONCEPT_EXPLANATION, PROCESS_STEPS, DIAGRAM_FOCUS), write a vivid, anatomically/scientifically concrete English prompt in 'imagePrompt' (describing the exact diagram, structures, labels, directional arrows, and light academic background — NO generic clip-art) PLUS a concise localized figure title in 'imageCaption'.")
+        appendLine("- Populate 'bilingualTerms' per slide with 1-3 essential terms relevant to that slide.")
         if (batch.includeIntro) {
-            appendLine("- Start with 1 TITLE_COVER slide for '${outline.mainSubject}' (${outline.detectedDiscipline}).")
+            appendLine("- Start with 1 TITLE_COVER slide for '${outline.mainSubject}' (${outline.detectedDiscipline}) with an engaging academic subtitle.")
             if (settings.includeObjectives && outline.learningObjectives.isNotEmpty()) {
-                appendLine("- Include 1 OBJECTIVES slide covering: ${outline.learningObjectives.take(5).joinToString("; ")}.")
+                appendLine("- Include 1 OBJECTIVES slide covering measurable outcomes: ${outline.learningObjectives.take(5).joinToString("; ")}.")
             }
         }
         if (batch.includeOutro) {
             if (settings.includeSummary) {
-                appendLine("- End with 1 SUMMARY_TAKEAWAYS slide synthesizing core conclusions.")
+                appendLine("- End with 1 SUMMARY_TAKEAWAYS slide synthesizing core mechanisms and practical takeaways.")
             }
             if (settings.includeGlossary && outline.terminology.isNotEmpty()) {
-                appendLine("- Include 1 GLOSSARY_REFERENCES slide with key bilingual terms and references.")
+                appendLine("- Include 1 GLOSSARY_REFERENCES slide summarizing key bilingual terms and source references.")
             }
         }
         appendLine()
         appendLine("SUBJECT: ${outline.mainSubject} (${outline.detectedDiscipline})")
-        if (outline.summary.isNotBlank()) appendLine("OVERVIEW: ${outline.summary.take(500)}")
+        if (outline.summary.isNotBlank()) appendLine("OVERVIEW: ${outline.summary.take(700)}")
         appendLine("SECTIONS FOR THIS BATCH:")
         batch.sections.forEachIndexed { idx, s ->
             appendLine("${idx + 1}. ${s.title} [p.${s.pageRef}]")
-            if (s.subtitle.isNotBlank()) appendLine("   Summary: ${s.subtitle}")
-            if (s.keyConcepts.isNotEmpty()) appendLine("   Key Concepts: ${s.keyConcepts.joinToString(", ")}")
+            if (s.subtitle.isNotBlank()) appendLine("   Thesis/Summary: ${s.subtitle}")
+            if (s.keyConcepts.isNotEmpty()) appendLine("   Key Insights: ${s.keyConcepts.joinToString(" | ")}")
             if (s.processes.isNotEmpty()) appendLine("   Processes: ${s.processes.joinToString(" -> ")}")
             if (s.equationsOrTables.isNotEmpty()) appendLine("   Tables/Equations: ${s.equationsOrTables.joinToString("; ")}")
             if (s.visualCue.isNotBlank()) appendLine("   Visual Cue: ${s.visualCue}")
@@ -1216,8 +1252,8 @@ class ScientificAiEngine(
         }
         if (outline.terminology.isNotEmpty()) {
             appendLine("KEY TERMINOLOGY:")
-            outline.terminology.take(if (batch.includeOutro) 20 else 12).forEach { t ->
-                appendLine("- ${t.persian} | ${t.english}${if (t.latin.isNotBlank()) " | ${t.latin}" else ""}: ${t.definition.take(120)}")
+            outline.terminology.take(if (batch.includeOutro) 22 else 14).forEach { t ->
+                appendLine("- ${t.persian} | ${t.english}${if (t.latin.isNotBlank()) " | ${t.latin}" else ""}: ${t.definition.take(140)}")
             }
         }
         if (batch.includeOutro && settings.includeReferences && outline.sourceReferences.isNotEmpty()) {
@@ -1232,22 +1268,27 @@ class ScientificAiEngine(
         instruction: String
     ): SlideItem = withContext(Dispatchers.IO) {
         val promptText = buildString {
-            appendLine("Regenerate ONLY this single academic slide without altering facts or inventing data.")
+            appendLine("Regenerate and elevate ONLY this single academic slide without fabricating facts or numbers.")
             appendLine("Language: ${settings.deckLanguage.name}. Writing mode: ${settings.writingStyle.name}. Depth: ${settings.contentLevel.name}.")
-            appendLine("User instruction: ${instruction.ifBlank { "Improve academic clarity, structure, and scientific precision." }}")
-            appendLine("Current slide title: ${slide.title}")
+            appendLine("User instruction: ${instruction.ifBlank { "Elevate academic precision, explanatory prose, structured insights, and visual diagram prompt." }}")
+            appendLine("Current layout: ${slide.layoutType.name}")
+            appendLine("Current title: ${slide.title}")
             appendLine("Current subtitle: ${slide.subtitle}")
-            appendLine("Current bullets: ${slide.bullets.joinToString(" | ")}")
             appendLine("Current paragraph: ${slide.bodyParagraph}")
+            appendLine("Current bullets: ${slide.bullets.joinToString(" | ")}")
+            if (slide.processSteps.isNotEmpty()) appendLine("Current processSteps: ${slide.processSteps.joinToString(" -> ")}")
+            if (slide.tableHeaders.isNotEmpty()) appendLine("Current table headers: ${slide.tableHeaders.joinToString(" | ")}")
+            if (slide.speakerNotes.isNotBlank()) appendLine("Current speaker notes: ${slide.speakerNotes}")
             appendLine("Source page ref: ${slide.sourcePageRef}")
-            outline?.let { appendLine("Course subject context: ${it.mainSubject}") }
+            outline?.let { appendLine("Course subject context: ${it.mainSubject} (${it.detectedDiscipline})") }
         }
 
         val jsonStr = executeJsonWithPoolOrFirebase(
             promptText = promptText,
             restSchema = AiSchemasAndParsers.restSingleSlideSchema(),
             firebaseSchema = AiSchemasAndParsers.singleSlideSchema,
-            minTimeoutMs = 40_000
+            minTimeoutMs = 42_000,
+            temperature = 0.35
         )
         if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
         val repairedObj = AiSchemasAndParsers.extractAndRepairJsonObject(jsonStr)
@@ -1280,12 +1321,18 @@ class ScientificAiEngine(
         }
 
         val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
-            executeViaKeyPool(requestLabel = "ImageGen", onLog = {}) { apiKey, keyId, _, timeoutMs ->
-                try {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
-                } catch (e: ModelNotFoundException) {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
-                }
+            executeViaKeyPool(
+                requestLabel = "ImageGen",
+                minTimeoutMs = 55_000,
+                onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "ImageGen", msg) }
+            ) { apiKey, keyId, _, timeoutMs ->
+                generateImageAcrossModels(
+                    apiKey = apiKey,
+                    keyId = keyId,
+                    prompt = prompt,
+                    inlineImage = null,
+                    timeoutMs = timeoutMs.coerceAtLeast(55_000)
+                )
             }
         } else {
             if (!isFirebaseReady(context)) {
@@ -1314,15 +1361,21 @@ class ScientificAiEngine(
             "Do NOT invent new organs, cells, or reversed labels. Clean white background, crisp lines, $labelHint."
 
         val resultBitmap = if (apiKeyPool.hasAnyEnabledKey()) {
-            val opt = documentProcessor.optimizeImageForUploadBytes(originalPath, maxDim = 1024, maxBytes = 250_000)
+            val opt = documentProcessor.optimizeImageForUploadBytes(originalPath, maxDim = 1280, maxBytes = 320_000)
                 ?: error("Original source image could not be loaded.")
             val inline = GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
-            executeViaKeyPool(requestLabel = "DiagramEnhance", onLog = {}) { apiKey, keyId, _, timeoutMs ->
-                try {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
-                } catch (e: ModelNotFoundException) {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
-                }
+            executeViaKeyPool(
+                requestLabel = "DiagramEnhance",
+                minTimeoutMs = 55_000,
+                onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "DiagramEnhance", msg) }
+            ) { apiKey, keyId, _, timeoutMs ->
+                generateImageAcrossModels(
+                    apiKey = apiKey,
+                    keyId = keyId,
+                    prompt = prompt,
+                    inlineImage = inline,
+                    timeoutMs = timeoutMs.coerceAtLeast(55_000)
+                )
             }
         } else {
             if (!isFirebaseReady(context)) {
@@ -1347,6 +1400,39 @@ class ScientificAiEngine(
         }
 
         saveBitmapToFiles(resultBitmap, "ai_enh")
+    }
+
+    private suspend fun generateImageAcrossModels(
+        apiKey: String,
+        keyId: String,
+        prompt: String,
+        inlineImage: GeminiRestClient.InlineImage?,
+        timeoutMs: Int
+    ): Bitmap {
+        val imageModels = GeminiModelCatalog.supportedImageModels
+        var lastModelError: HiradiaAiException? = null
+        for ((idx, modelName) in imageModels.withIndex()) {
+            try {
+                eventLogger.log(AiEventSeverity.INFO, "ImageRouter", "تلاش برای تولید تصویر با مدل $modelName")
+                return restClient.generateImage(
+                    apiKey = apiKey,
+                    modelName = modelName,
+                    promptText = prompt,
+                    referenceImage = inlineImage,
+                    timeoutMs = timeoutMs,
+                    keyId = keyId
+                )
+            } catch (e: ModelNotFoundException) {
+                lastModelError = e
+                eventLogger.log(AiEventSeverity.WARN, "ImageRouter", "مدل تصویر $modelName یافت نشد (404)؛ آزمایش مدل بعدی...", e)
+                if (idx == imageModels.lastIndex) throw e
+            } catch (e: InvalidRequestException) {
+                lastModelError = e
+                eventLogger.log(AiEventSeverity.WARN, "ImageRouter", "مدل تصویر $modelName درخواست را نپذیرفت (400)؛ آزمایش مدل بعدی...", e)
+                if (idx == imageModels.lastIndex) throw e
+            }
+        }
+        throw lastModelError ?: InvalidRequestException("image", "No supported image model succeeded.")
     }
 
     suspend fun runQualityControl(

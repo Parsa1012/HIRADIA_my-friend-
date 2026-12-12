@@ -7,6 +7,7 @@ import com.example.ai.AiSchemasAndParsers
 import com.example.ai.CircuitBreakerOpenException
 import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
+import com.example.ai.InvalidRequestException
 import com.example.ai.RateLimitException
 import com.example.ai.StaggeredRequestQueue
 import com.example.ai.sanitizeSensitiveMessage
@@ -97,6 +98,14 @@ class ExampleUnitTest {
         assertEquals("gemini-3.5-flash-lite", chain.first())
         assertFalse(chain.contains("gemini-2.5-flash-lite"))
         assertEquals("gemini-3.5-flash-lite", GeminiModelCatalog.normalizeModel("gemini-2.5-flash-lite"))
+        assertEquals("gemini-2.5-flash-image", GeminiModelCatalog.IMAGE_PRIMARY_MODEL)
+        assertTrue(GeminiModelCatalog.supportedImageModels.contains("gemini-2.5-flash-image"))
+        assertTrue(GeminiModelCatalog.supportedImageModels.contains("gemini-3.1-flash-image-preview"))
+        assertFalse(GeminiModelCatalog.supportedImageModels.contains("gemini-2.5-flash-lite"))
+
+        val badReq = InvalidRequestException("gemini-2.5-flash-image", "bad payload")
+        assertFalse(badReq.shouldRotateKey)
+        assertEquals("HTTP_400_INVALID_REQUEST", badReq.errorCode)
     }
 
     @Test

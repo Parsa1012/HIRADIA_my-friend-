@@ -5,6 +5,8 @@ import android.net.Uri
 import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiSchemasAndParsers
 import com.example.ai.AnalysisCheckpointStore
+import com.example.ai.ScientificDiagramRenderer
+import com.example.export.PdfExporter
 import com.example.export.PptxExporter
 import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
@@ -194,6 +196,118 @@ class ExampleRobolectricTest {
             assertNull(store.loadCachedOutline(sigDetailed))
         } finally {
             tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `scientific diagram renderer creates non-empty PNG schematics for process and concept slides`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val renderer = ScientificDiagramRenderer(context)
+
+        val processSlide = SlideItem(
+            index = 1,
+            layoutType = SlideLayoutType.PROCESS_STEPS,
+            title = "چرخه فتوسنتز و تثبیت کربن",
+            processSteps = listOf(
+                "جذب نور در فتوسیستم II و تجزیه آب",
+                "زنجیره انتقال الکترون و ساخت ATP",
+                "تثبیت CO2 در چرخه کالوین (Calvin Cycle)"
+            )
+        )
+        val processPngPath = renderer.renderSlideSchematic(
+            slide = processSlide,
+            style = PresentationStyle.BOTANICAL_GREEN,
+            language = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH
+        )
+        assertNotNull(processPngPath)
+        val processFile = java.io.File(processPngPath!!)
+        assertTrue(processFile.exists() && processFile.length() > 1500)
+
+        val conceptSlide = SlideItem(
+            index = 2,
+            layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+            title = "ساختار آوند چوبی (Xylem)",
+            subtitle = "انتقال شیره خام",
+            bullets = listOf(
+                "تراکئیدها: سلول‌های کشیده با دیواره لیگنینی",
+                "عناصر آوندی: کانال‌های پیوسته انتقال آب"
+            )
+        )
+        val conceptPngPath = renderer.renderSlideSchematic(
+            slide = conceptSlide,
+            style = PresentationStyle.DARK_SCIENTIFIC,
+            language = DeckLanguage.PERSIAN
+        )
+        assertNotNull(conceptPngPath)
+        val conceptFile = java.io.File(conceptPngPath!!)
+        assertTrue(conceptFile.exists() && conceptFile.length() > 1500)
+    }
+
+    @Test
+    fun `pdf exporter renders presentation slide and editorial study notes RTL layout cleanly`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val project = HiradiaProject(
+            title = "آناتومی گیاهی پیشرفته",
+            settings = ProjectSettings(
+                presentationStyle = PresentationStyle.BOTANICAL_GREEN,
+                deckLanguage = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH
+            ),
+            outline = ScientificOutline(
+                mainSubject = "مریستم رأسی و بافت‌های آوندی",
+                detectedDiscipline = "Botany",
+                summary = "بررسی ساختار سلولی مریستم‌های اولیه و تمایز آوند چوبی و آبکش در گیاهان آوندی.",
+                learningObjectives = listOf(
+                    "شناخت لایه‌های تونیکا و کورپوس در مریستم رأسی",
+                    "مقایسه ساختاری و عملکردی Xylem و Phloem"
+                ),
+                terminology = listOf(
+                    ScientificTerm("آوند چوبی", "Xylem", "Xylum", "انتقال آب و املاح معدنی از ریشه به ساقه"),
+                    ScientificTerm("آوند آبکش", "Phloem", "Phloema", "انتقال مواد آلی فتوسنتزی به اندام‌های مصرف‌کننده")
+                )
+            ),
+            slides = listOf(
+                SlideItem(
+                    index = 0,
+                    layoutType = SlideLayoutType.TITLE_COVER,
+                    title = "بافت‌های آوندی و رشد اولیه",
+                    subtitle = "فصل دوم • آناتومی گیاهی",
+                    sourcePageRef = "p. 1"
+                ),
+                SlideItem(
+                    index = 1,
+                    layoutType = SlideLayoutType.COMPARISON_TABLE,
+                    title = "جدول مقایسه Xylem و Phloem",
+                    tableHeaders = listOf("شاخص", "آوند چوبی (Xylem)", "آوند آبکش (Phloem)"),
+                    tableRows = listOf(
+                        listOf("جهت حرکت", "یک‌طرفه به سمت بالا", "دوطرفه (Source به Sink)"),
+                        listOf("وضعیت سلول", "مرده در بلوغ", "زنده (لوله‌های غربالی)"),
+                        listOf("ماده انتقالی", "آب و یون‌های معدنی", "ساکارز و اسیدهای آمینه")
+                    ),
+                    sourcePageRef = "p. 9"
+                )
+            )
+        )
+
+        val exporter = PdfExporter(context)
+        val slideBmp = android.graphics.Bitmap.createBitmap(960, 540, android.graphics.Bitmap.Config.ARGB_8888)
+        val notesBmp = android.graphics.Bitmap.createBitmap(595, 842, android.graphics.Bitmap.Config.ARGB_8888)
+        try {
+            exporter.renderPreviewToCanvases(
+                project = project,
+                slideCanvas = android.graphics.Canvas(slideBmp),
+                notesCanvas = android.graphics.Canvas(notesBmp)
+            )
+            val slidePng = java.io.ByteArrayOutputStream().also {
+                slideBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
+            }.toByteArray()
+            val notesPng = java.io.ByteArrayOutputStream().also {
+                notesBmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, it)
+            }.toByteArray()
+            assertTrue(slidePng.size > 1000)
+            assertTrue(notesPng.size > 1000)
+        } finally {
+            slideBmp.recycle()
+            notesBmp.recycle()
         }
     }
 }

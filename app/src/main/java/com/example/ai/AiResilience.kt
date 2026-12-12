@@ -100,6 +100,18 @@ class ModelNotFoundException(
     cause = cause
 )
 
+class InvalidRequestException(
+    val modelName: String,
+    detail: String,
+    cause: Throwable? = null
+) : HiradiaAiException(
+    errorCode = "HTTP_400_INVALID_REQUEST",
+    userMessageFa = "درخواست با مدل $modelName سازگار نیست (400): ${sanitizeSensitiveMessage(detail, 140)}",
+    isRetryable = true,
+    shouldRotateKey = false,
+    cause = cause
+)
+
 class UpstreamServerException(
     val statusCode: Int,
     detail: String,

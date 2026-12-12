@@ -28,8 +28,14 @@ private const val AES_GCM_MODE = "AES/GCM/NoPadding"
 
 object GeminiModelCatalog {
     const val DEFAULT_TEXT_MODEL = "gemini-3.5-flash-lite"
-    const val IMAGE_PRIMARY_MODEL = "gemini-3.1-flash-image"
-    const val IMAGE_FALLBACK_MODEL = "gemini-2.5-flash-image"
+    const val IMAGE_PRIMARY_MODEL = "gemini-2.5-flash-image"
+    const val IMAGE_FALLBACK_MODEL = "gemini-3.1-flash-image-preview"
+
+    val supportedImageModels: List<String> = listOf(
+        "gemini-2.5-flash-image",
+        "gemini-3.1-flash-image-preview",
+        "gemini-2.0-flash-exp-image-generation"
+    )
 
     data class ModelOption(
         val id: String,

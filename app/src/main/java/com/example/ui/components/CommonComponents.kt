@@ -2,7 +2,6 @@ package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -85,7 +84,8 @@ fun TaskStatusBanner(
             is TaskUiState.Running -> {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
@@ -132,8 +132,8 @@ fun TaskStatusBanner(
             is TaskUiState.Success -> {
                 Surface(
                     color = ScientificSuccess.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(14.dp),
-                    border = BorderStroke(1.dp, ScientificSuccess.copy(alpha = 0.4f)),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, ScientificSuccess.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Row(
@@ -156,7 +156,7 @@ fun TaskStatusBanner(
             is TaskUiState.Error -> {
                 Surface(
                     color = ScientificErrorBg,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, ScientificError.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
@@ -203,151 +203,262 @@ fun SlideCanvasPreview(
     CompositionLocalProvider(LocalLayoutDirection provides slideDir) {
         Surface(
             color = bg,
-            shape = RoundedCornerShape(16.dp),
-            border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
-            shadowElevation = 4.dp,
+            shape = RoundedCornerShape(18.dp),
+            border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.55f)),
+            shadowElevation = 6.dp,
             modifier = modifier.fillMaxWidth().aspectRatio(16f / 9f)
         ) {
-            Column(
-                modifier = Modifier.fillMaxSize().padding(14.dp),
-                verticalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column {
-                    Text(
-                        text = slide.title.ifBlank { "Untitled Slide" },
-                        color = titleColor,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = if (isCover) 18.sp else (14.5f * slide.textScale).sp,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    if (slide.subtitle.isNotBlank()) {
-                        Text(
-                            text = slide.subtitle,
-                            color = accentColor,
-                            fontSize = (10.5f * slide.textScale).sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Spacer(modifier = Modifier.height(5.dp))
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp)
-                            .background(accentColor)
-                    )
-                }
+            Column(modifier = Modifier.fillMaxSize()) {
+                // Top thin theme ribbon
+                Box(modifier = Modifier.fillMaxWidth().height(4.dp).background(accentColor))
 
-                val activeImg = slide.imagePath ?: slide.originalImagePath
-                val hasImage = !activeImg.isNullOrBlank() && File(activeImg).exists()
-
-                Row(
-                    modifier = Modifier.weight(1f).padding(vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                Column(
+                    modifier = Modifier.fillMaxSize().padding(14.dp),
+                    verticalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(
-                        modifier = Modifier.weight(if (hasImage) 0.58f else 1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
-                    ) {
-                        if (slide.bodyParagraph.isNotBlank()) {
+                    if (isCover) {
+                        Spacer(modifier = Modifier.weight(0.3f))
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                color = accentColor.copy(alpha = 0.2f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "HIRADIA ACADEMIC DECK",
+                                    color = accentColor,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                             Text(
-                                text = slide.bodyParagraph,
-                                color = textColor,
-                                fontSize = (10f * slide.textScale).sp,
-                                lineHeight = (13.5f * slide.textScale).sp,
-                                maxLines = 4,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        slide.bullets.take(5).forEach { b ->
-                            Text(
-                                text = "• $b",
-                                color = textColor,
-                                fontSize = (9.5f * slide.textScale).sp,
-                                lineHeight = (12.5f * slide.textScale).sp,
+                                text = slide.title.ifBlank { "Untitled Slide" },
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 18.sp,
+                                lineHeight = 23.sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
+                            if (slide.subtitle.isNotBlank()) {
+                                Text(
+                                    text = slide.subtitle,
+                                    color = accentColor,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Box(modifier = Modifier.width(64.dp).height(2.dp).background(accentColor))
                         }
-                        slide.processSteps.take(4).forEachIndexed { idx, step ->
+                        Spacer(modifier = Modifier.weight(0.4f))
+                    } else {
+                        Column {
                             Text(
-                                text = "${idx + 1}. $step",
+                                text = slide.title.ifBlank { "Untitled Slide" },
                                 color = titleColor,
-                                fontSize = (9.2f * slide.textScale).sp,
-                                maxLines = 1,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = (14.2f * slide.textScale).sp,
+                                lineHeight = (18.5f * slide.textScale).sp,
+                                maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                        }
-                        if (slide.tableHeaders.isNotEmpty()) {
-                            Surface(
-                                color = titleColor.copy(alpha = 0.08f),
-                                shape = RoundedCornerShape(6.dp),
-                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
-                            ) {
+                            if (slide.subtitle.isNotBlank()) {
                                 Text(
-                                    text = slide.tableHeaders.joinToString(" | "),
-                                    color = titleColor,
-                                    fontSize = 8.5.sp,
+                                    text = slide.subtitle,
+                                    color = accentColor,
+                                    fontSize = (10f * slide.textScale).sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Box(modifier = Modifier.fillMaxWidth().height(1.8.dp).background(accentColor.copy(alpha = 0.7f)))
                         }
-                    }
 
-                    if (hasImage && activeImg != null) {
-                        Column(
-                            modifier = Modifier.weight(0.42f),
-                            horizontalAlignment = Alignment.CenterHorizontally
+                        val activeImg = slide.imagePath ?: slide.originalImagePath
+                        val hasImage = !activeImg.isNullOrBlank() && File(activeImg).exists()
+
+                        Row(
+                            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            AsyncImage(
-                                model = File(activeImg),
-                                contentDescription = slide.imageCaption.ifBlank { slide.title },
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .border(1.dp, accentColor.copy(alpha = 0.3f), RoundedCornerShape(10.dp))
-                            )
-                            if (slide.imageCaption.isNotBlank()) {
-                                Text(
-                                    text = slide.imageCaption,
-                                    color = accentColor,
-                                    fontSize = 8.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.padding(top = 2.dp)
-                                )
+                            Column(
+                                modifier = Modifier.weight(if (hasImage) 0.57f else 1f),
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                if (slide.bodyParagraph.isNotBlank()) {
+                                    Text(
+                                        text = slide.bodyParagraph,
+                                        color = textColor,
+                                        fontSize = (9.6f * slide.textScale).sp,
+                                        lineHeight = (13f * slide.textScale).sp,
+                                        maxLines = 3,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                slide.bullets.take(5).forEach { b ->
+                                    Row(verticalAlignment = Alignment.Top) {
+                                        Box(
+                                            modifier = Modifier
+                                                .padding(top = 5.dp)
+                                                .size(4.dp)
+                                                .clip(CircleShape)
+                                                .background(accentColor)
+                                        )
+                                        Spacer(modifier = Modifier.width(5.dp))
+                                        Text(
+                                            text = b,
+                                            color = textColor,
+                                            fontSize = (9.2f * slide.textScale).sp,
+                                            lineHeight = (12.2f * slide.textScale).sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                slide.processSteps.take(4).forEachIndexed { idx, step ->
+                                    Surface(
+                                        color = titleColor.copy(alpha = 0.08f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}. $step",
+                                            color = titleColor,
+                                            fontSize = (8.8f * slide.textScale).sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                if (slide.tableHeaders.isNotEmpty()) {
+                                    Surface(
+                                        color = titleColor.copy(alpha = 0.07f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.4f)),
+                                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
+                                    ) {
+                                        Column {
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(titleColor.copy(alpha = 0.88f))
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            ) {
+                                                slide.tableHeaders.take(3).forEach { hdr ->
+                                                    Text(
+                                                        text = hdr,
+                                                        color = Color.White,
+                                                        fontSize = 7.5.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                            }
+                                            slide.tableRows.take(3).forEach { r ->
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                ) {
+                                                    r.take(3).forEach { cell ->
+                                                        Text(
+                                                            text = cell,
+                                                            color = textColor,
+                                                            fontSize = 7.5.sp,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (hasImage && activeImg != null) {
+                                Column(
+                                    modifier = Modifier.weight(0.43f),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .weight(1f)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .background(Color.White)
+                                            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                    ) {
+                                        AsyncImage(
+                                            model = File(activeImg),
+                                            contentDescription = slide.imageCaption.ifBlank { slide.title },
+                                            contentScale = ContentScale.Fit,
+                                            modifier = Modifier.fillMaxSize().padding(3.dp)
+                                        )
+                                        val badgeTag = when {
+                                            slide.isAiGeneratedImage -> "AI"
+                                            slide.imagePath != slide.originalImagePath -> "SVG"
+                                            else -> "DOC"
+                                        }
+                                        Surface(
+                                            color = titleColor.copy(alpha = 0.85f),
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
+                                        ) {
+                                            Text(
+                                                text = badgeTag,
+                                                color = Color.White,
+                                                fontSize = 7.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    if (slide.imageCaption.isNotBlank()) {
+                                        Text(
+                                            text = slide.imageCaption,
+                                            color = accentColor,
+                                            fontSize = 7.8.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.padding(top = 2.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
-                }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = buildString {
-                            append("HIRADIA")
-                            if (slide.sourcePageRef.isNotBlank()) append(" • ${slide.sourcePageRef}")
-                            if (slide.isAiGeneratedImage) append(" • AI Visual")
-                        },
-                        color = accentColor,
-                        fontSize = 8.5.sp
-                    )
-                    if (includePageNumbers) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = "$slideNumber / $totalSlides",
+                            text = buildString {
+                                append("HIRADIA")
+                                if (slide.sourcePageRef.isNotBlank()) append(" • ${slide.sourcePageRef}")
+                                if (slide.isAiGeneratedImage) append(" • AI Visual")
+                                else if (slide.imagePath != null && slide.imagePath != slide.originalImagePath) append(" • Schematic")
+                            },
                             color = accentColor,
-                            fontSize = 8.5.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontSize = 8.sp
                         )
+                        if (includePageNumbers) {
+                            Text(
+                                text = "$slideNumber / $totalSlides",
+                                color = accentColor,
+                                fontSize = 8.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
             }
@@ -423,7 +534,6 @@ fun BeforeAfterImageDialog(
                         }
                     }
 
-                    // Overlay blend preview slider
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()

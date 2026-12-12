@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,9 +23,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.FormatListNumbered
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Slideshow
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -33,7 +47,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
@@ -82,40 +98,54 @@ fun SettingsScreen(
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier.widthIn(max = 780.dp).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                Text(strings.projectSettingsTitle, style = MaterialTheme.typography.headlineSmall)
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text(
+                        text = strings.projectSettingsTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = if (isFa) "پیکربندی مدل‌های جمنای، استخر کلیدها و استاندارد علمی خروجی"
+                        else "Configure Gemini execution routing, key pool, and academic output styling",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             // App Interface Preferences
             item {
-                Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                SettingsGroupCard(
+                    title = if (isFa) "تنظیمات ظاهری و زبان برنامه" else "Interface & Theme",
+                    icon = Icons.Rounded.DarkMode
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SettingSwitchRow(
-                            label = strings.darkModeLabel,
-                            checked = darkMode,
-                            onCheckedChange = onToggleDarkMode,
-                            tag = "dark_mode_switch"
+                    SettingSwitchRow(
+                        label = strings.darkModeLabel,
+                        checked = darkMode,
+                        onCheckedChange = onToggleDarkMode,
+                        tag = "dark_mode_switch"
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onToggleUiLanguage() }
+                            .padding(vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(strings.languageSwitchLabel, style = MaterialTheme.typography.bodyLarge)
+                        FilterChip(
+                            selected = true,
+                            onClick = onToggleUiLanguage,
+                            label = { Text(uiLanguage.label) }
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().clickable { onToggleUiLanguage() }.padding(vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(strings.languageSwitchLabel, style = MaterialTheme.typography.bodyLarge)
-                            FilterChip(
-                                selected = true,
-                                onClick = onToggleUiLanguage,
-                                label = { Text(uiLanguage.label) }
-                            )
-                        }
                     }
                 }
             }
@@ -151,7 +181,7 @@ fun SettingsScreen(
 
             // Output Format & Content Depth
             item {
-                SettingsGroupCard(strings.outputFormatLabel) {
+                SettingsGroupCard(strings.outputFormatLabel, Icons.Rounded.Slideshow) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutputFormat.entries.forEach { item ->
                             FilterChip(
@@ -165,7 +195,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsGroupCard(strings.contentLevelLabel) {
+                SettingsGroupCard(strings.contentLevelLabel, Icons.Rounded.Tune) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ContentLevel.entries.forEach { item ->
                             FilterChip(
@@ -179,7 +209,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsGroupCard(strings.writingStyleLabel) {
+                SettingsGroupCard(strings.writingStyleLabel, Icons.Rounded.AutoStories) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         WritingStyle.entries.forEach { item ->
                             FilterChip(
@@ -192,30 +222,91 @@ fun SettingsScreen(
                 }
             }
 
+            // Mini Visual Preview Cards for Presentation Themes
             item {
-                SettingsGroupCard(strings.presentationThemeLabel) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                SettingsGroupCard(strings.presentationThemeLabel, Icons.Rounded.Palette) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         PresentationStyle.entries.forEach { style ->
-                            FilterChip(
-                                selected = settings.presentationStyle == style,
-                                onClick = { onUpdateSettings(settings.copy(presentationStyle = style)) },
-                                leadingIcon = {
+                            val selected = settings.presentationStyle == style
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                                else MaterialTheme.colorScheme.surfaceContainer,
+                                border = BorderStroke(
+                                    width = if (selected) 2.dp else 1.dp,
+                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                ),
+                                modifier = Modifier
+                                    .width(156.dp)
+                                    .clickable { onUpdateSettings(settings.copy(presentationStyle = style)) }
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    // Miniature 16:9 slide color preview
                                     Box(
                                         modifier = Modifier
-                                            .size(14.dp)
-                                            .clip(CircleShape)
-                                            .background(parseHexColor(style.primaryHex))
+                                            .fillMaxWidth()
+                                            .height(42.dp)
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(parseHexColor(style.bgHex))
+                                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(8.dp))
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .height(10.dp)
+                                                .background(parseHexColor(style.primaryHex))
+                                        )
+                                        Row(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomStart)
+                                                .padding(6.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(9.dp)
+                                                    .clip(CircleShape)
+                                                    .background(parseHexColor(style.accentHex))
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .width(44.dp)
+                                                    .height(4.dp)
+                                                    .clip(RoundedCornerShape(2.dp))
+                                                    .background(parseHexColor(style.textHex).copy(alpha = 0.55f))
+                                            )
+                                        }
+                                        if (selected) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.CheckCircle,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(4.dp)
+                                                    .size(16.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (isFa) style.titleFa else style.titleEn,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1
                                     )
-                                },
-                                label = { Text(if (isFa) style.titleFa else style.titleEn) }
-                            )
+                                }
+                            }
                         }
                     }
                 }
             }
 
             item {
-                SettingsGroupCard(strings.imageStrategyLabel) {
+                SettingsGroupCard(strings.imageStrategyLabel, Icons.Rounded.Image) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         ImageStrategy.entries.forEach { strat ->
                             FilterChip(
@@ -229,7 +320,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsGroupCard(strings.slideCountLabel) {
+                SettingsGroupCard(strings.slideCountLabel, Icons.Rounded.FormatListNumbered) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         SlideCountMode.entries.forEach { mode ->
                             FilterChip(
@@ -240,20 +331,32 @@ fun SettingsScreen(
                         }
                     }
                     if (settings.slideCountMode == SlideCountMode.CUSTOM) {
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text("${settings.customSlideCount} slides", style = MaterialTheme.typography.labelLarge)
-                        Slider(
-                            value = settings.customSlideCount.toFloat(),
-                            onValueChange = { onUpdateSettings(settings.copy(customSlideCount = it.toInt())) },
-                            valueRange = 4f..24f,
-                            steps = 19
-                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainer,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp)) {
+                                Text(
+                                    text = if (isFa) "${settings.customSlideCount} اسلاید" else "${settings.customSlideCount} slides",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Slider(
+                                    value = settings.customSlideCount.toFloat(),
+                                    onValueChange = { onUpdateSettings(settings.copy(customSlideCount = it.toInt())) },
+                                    valueRange = 4f..24f,
+                                    steps = 19
+                                )
+                            }
+                        }
                     }
                 }
             }
 
             item {
-                SettingsGroupCard(strings.deckLanguageLabel) {
+                SettingsGroupCard(strings.deckLanguageLabel, Icons.Rounded.Language) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         DeckLanguage.entries.forEach { lang ->
                             FilterChip(
@@ -267,7 +370,7 @@ fun SettingsScreen(
             }
 
             item {
-                SettingsGroupCard(strings.additionalOptionsLabel) {
+                SettingsGroupCard(strings.additionalOptionsLabel, Icons.Rounded.CheckCircle) {
                     SettingSwitchRow(if (isFa) "واژه‌نامه علمی" else "Include Glossary", settings.includeGlossary, { onUpdateSettings(settings.copy(includeGlossary = it)) })
                     SettingSwitchRow(if (isFa) "تعاریف علمی دقیق" else "Include Definitions", settings.includeDefinitions, { onUpdateSettings(settings.copy(includeDefinitions = it)) })
                     SettingSwitchRow(if (isFa) "جداول مقایسه‌ای" else "Include Comparison Tables", settings.includeComparisonTables, { onUpdateSettings(settings.copy(includeComparisonTables = it)) })
@@ -287,16 +390,38 @@ fun SettingsScreen(
 @Composable
 private fun SettingsGroupCard(
     title: String,
+    icon: ImageVector,
     content: @Composable () -> Unit
 ) {
-    Surface(
-        shape = RoundedCornerShape(18.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.size(34.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
             content()
         }
     }

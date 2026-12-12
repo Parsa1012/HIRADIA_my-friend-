@@ -35,8 +35,11 @@ import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.Compare
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.EditNote
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Palette
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -54,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,6 +76,8 @@ import com.example.model.SlideLayoutType
 import com.example.ui.components.BeforeAfterImageDialog
 import com.example.ui.components.SlideCanvasPreview
 import com.example.ui.components.parseHexColor
+import com.example.ui.theme.ScientificWarning
+import com.example.ui.theme.ScientificWarningBg
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,27 +108,40 @@ fun SlideStudioScreen(
     var showRegenDialog by remember { mutableStateOf(false) }
     var showIllustrationDialog by remember { mutableStateOf(false) }
     var showCompareDialog by remember { mutableStateOf(false) }
+    var inspectorTab by remember { mutableIntStateOf(0) } // 0 = Content & Notes, 1 = Layout & Visuals
 
     if (slides.isEmpty()) {
         Box(modifier = Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Card(
-                shape = RoundedCornerShape(22.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                shape = RoundedCornerShape(26.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 modifier = Modifier.widthIn(max = 480.dp).fillMaxWidth()
             ) {
                 Column(
-                    modifier = Modifier.padding(24.dp),
+                    modifier = Modifier.padding(28.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.AutoAwesome,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(44.dp)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape,
+                        modifier = Modifier.size(64.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(32.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        text = strings.slideStudioTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
                     )
-                    Text(strings.slideStudioTitle, style = MaterialTheme.typography.titleLarge)
                     Text(
                         text = if (project.outline == null) strings.noProjectsSubtitle else strings.editOutlineHint,
                         style = MaterialTheme.typography.bodySmall,
@@ -131,8 +150,11 @@ fun SlideStudioScreen(
                     Button(
                         onClick = onGenerateDeck,
                         enabled = project.outline != null,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 50.dp).testTag("studio_generate_deck_button")
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("studio_generate_deck_button")
                     ) {
+                        Icon(Icons.Rounded.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         Text(strings.generateDeckBtn)
                     }
                 }
@@ -146,27 +168,27 @@ fun SlideStudioScreen(
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 820.dp).fillMaxSize(),
-            contentPadding = PaddingValues(16.dp),
+            modifier = Modifier.widthIn(max = 840.dp).fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             if (failedSlideSectionCount > 0) {
                 item {
                     Surface(
-                        color = com.example.ui.theme.ScientificWarningBg,
-                        shape = RoundedCornerShape(14.dp),
-                        border = BorderStroke(1.dp, com.example.ui.theme.ScientificWarning.copy(alpha = 0.45f)),
+                        color = ScientificWarningBg,
+                        shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, ScientificWarning.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
                                 text = if (isFa) "$failedSlideSectionCount بخش در تولید اخیر کامل نشد" else "$failedSlideSectionCount section(s) failed in last run",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = com.example.ui.theme.ScientificWarning,
+                                color = ScientificWarning,
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
@@ -180,50 +202,83 @@ fun SlideStudioScreen(
                 }
             }
 
-            // Toolbar: Undo, Redo, Add, Move, Delete
+            // Studio Top Command Strip
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        IconButton(onClick = onUndo, enabled = canUndo, modifier = Modifier.size(48.dp).testTag("undo_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = strings.undoAction)
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            IconButton(
+                                onClick = onUndo,
+                                enabled = canUndo,
+                                modifier = Modifier.size(48.dp).testTag("undo_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Undo, contentDescription = strings.undoAction)
+                            }
+                            IconButton(
+                                onClick = onRedo,
+                                enabled = canRedo,
+                                modifier = Modifier.size(48.dp).testTag("redo_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = strings.redoAction)
+                            }
+                            IconButton(
+                                onClick = { onMoveSlide(safeIndex, -1) },
+                                enabled = safeIndex > 0,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowUpward, contentDescription = strings.moveUpLabel)
+                            }
+                            IconButton(
+                                onClick = { onMoveSlide(safeIndex, 1) },
+                                enabled = safeIndex < slides.lastIndex,
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Rounded.ArrowDownward, contentDescription = strings.moveDownLabel)
+                            }
                         }
-                        IconButton(onClick = onRedo, enabled = canRedo, modifier = Modifier.size(48.dp).testTag("redo_button")) {
-                            Icon(Icons.AutoMirrored.Rounded.Redo, contentDescription = strings.redoAction)
-                        }
-                        IconButton(
-                            onClick = { onMoveSlide(safeIndex, -1) },
-                            enabled = safeIndex > 0,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Rounded.ArrowUpward, contentDescription = strings.moveUpLabel)
-                        }
-                        IconButton(
-                            onClick = { onMoveSlide(safeIndex, 1) },
-                            enabled = safeIndex < slides.lastIndex,
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Icon(Icons.Rounded.ArrowDownward, contentDescription = strings.moveDownLabel)
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton(
-                            onClick = onAddSlide,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("add_slide_button")
-                        ) {
-                            Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(strings.addSlideAction)
-                        }
-                        IconButton(
-                            onClick = { onDeleteSlide(safeIndex) },
-                            enabled = slides.size > 1,
-                            modifier = Modifier.size(48.dp).testTag("delete_slide_button")
-                        ) {
-                            Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error)
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "${safeIndex + 1} / ${slides.size}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                            FilledTonalButton(
+                                onClick = onAddSlide,
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("add_slide_button")
+                            ) {
+                                Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(strings.addSlideAction, maxLines = 1)
+                            }
+                            IconButton(
+                                onClick = { onDeleteSlide(safeIndex) },
+                                enabled = slides.size > 1,
+                                modifier = Modifier.size(48.dp).testTag("delete_slide_button")
+                            ) {
+                                Icon(
+                                    Icons.Rounded.DeleteOutline,
+                                    contentDescription = strings.deleteLabel,
+                                    tint = if (slides.size > 1) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f)
+                                )
+                            }
                         }
                     }
                 }
@@ -241,27 +296,102 @@ fun SlideStudioScreen(
                 )
             }
 
-            // Slide Strip
+            // Visual Diagnostic Banner when AI image fell back to local schematic
+            if (!activeSlide.imageWarning.isNullOrBlank()) {
+                item {
+                    Surface(
+                        color = ScientificWarningBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ScientificWarning.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WarningAmber,
+                                contentDescription = null,
+                                tint = ScientificWarning,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = activeSlide.imageWarning.orEmpty(),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = ScientificWarning,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Enhanced Thumbnail Strip with visual type badges
             item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     itemsIndexed(slides, key = { _, s -> s.id }) { idx, sl ->
                         val selected = idx == safeIndex
                         Surface(
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow,
                             border = BorderStroke(
                                 width = if (selected) 2.dp else 1.dp,
-                                color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline
+                                color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outlineVariant
                             ),
                             modifier = Modifier
-                                .width(142.dp)
+                                .width(156.dp)
                                 .clickable { onSelectSlide(idx) }
                                 .testTag("slide_thumb_$idx")
                         ) {
-                            Column(modifier = Modifier.padding(10.dp)) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primaryContainer,
+                                        shape = RoundedCornerShape(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${idx + 1}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) MaterialTheme.colorScheme.onSecondary else MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    val badgeLabel = when {
+                                        !sl.imagePath.isNullOrBlank() && sl.isAiGeneratedImage -> "AI"
+                                        !sl.imagePath.isNullOrBlank() -> "FIG"
+                                        sl.tableHeaders.isNotEmpty() -> "TBL"
+                                        sl.processSteps.isNotEmpty() -> "FLOW"
+                                        else -> null
+                                    }
+                                    if (badgeLabel != null) {
+                                        Surface(
+                                            color = if (selected) MaterialTheme.colorScheme.onPrimary.copy(alpha = 0.16f)
+                                            else MaterialTheme.colorScheme.secondaryContainer,
+                                            shape = RoundedCornerShape(6.dp)
+                                        ) {
+                                            Text(
+                                                text = badgeLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (selected) MaterialTheme.colorScheme.onPrimary
+                                                else MaterialTheme.colorScheme.onSecondaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
-                                    text = "${idx + 1}. ${sl.title.ifBlank { "Slide" }}",
+                                    text = sl.title.ifBlank { "Slide ${idx + 1}" },
                                     style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
@@ -272,17 +402,24 @@ fun SlideStudioScreen(
                 }
             }
 
-            // AI Slide & Image Engine Actions
+            // Always-accessible AI Slide & Visual Generation Action Card
             item {
                 Card(
                     shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
                     Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = if (isFa) "ابزارهای بازتولید و تصویرسازی علمی" else "AI Regeneration & Visual Synthesis",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold
+                        )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilledTonalButton(
                                 onClick = { showRegenDialog = true },
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("regenerate_slide_button")
                             ) {
                                 Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -291,6 +428,7 @@ fun SlideStudioScreen(
                             }
                             Button(
                                 onClick = { showIllustrationDialog = true },
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.heightIn(min = 48.dp).testTag("generate_illustration_button")
                             ) {
                                 Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -300,6 +438,7 @@ fun SlideStudioScreen(
                             if (!activeSlide.originalImagePath.isNullOrBlank()) {
                                 OutlinedButton(
                                     onClick = { onEnhanceDiagram(safeIndex) },
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("enhance_diagram_button")
                                 ) {
                                     Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -310,6 +449,7 @@ fun SlideStudioScreen(
                             if (!activeSlide.imagePath.isNullOrBlank() || !activeSlide.originalImagePath.isNullOrBlank()) {
                                 OutlinedButton(
                                     onClick = { showCompareDialog = true },
+                                    shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("compare_images_button")
                                 ) {
                                     Icon(Icons.Rounded.Compare, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -322,94 +462,170 @@ fun SlideStudioScreen(
                 }
             }
 
-            // Slide Content & Style Editor
+            // Segmented Inspector Tabs: 0 = Content & Notes | 1 = Layout & Visual Style
+            item {
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(4.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        StudioInspectorTab(
+                            selected = inspectorTab == 0,
+                            label = if (isFa) "محتوا و نکات اسلاید" else "Content & Notes",
+                            icon = Icons.Rounded.EditNote,
+                            onClick = { inspectorTab = 0 },
+                            modifier = Modifier.weight(1f)
+                        )
+                        StudioInspectorTab(
+                            selected = inspectorTab == 1,
+                            label = if (isFa) "چیدمان و استایل" else "Layout & Styling",
+                            icon = Icons.Rounded.Palette,
+                            onClick = { inspectorTab = 1 },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
             item {
                 Card(
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = activeSlide.title,
-                            onValueChange = { onUpdateSlide(activeSlide.copy(title = it)) },
-                            label = { Text(strings.editSlideTitle) },
-                            modifier = Modifier.fillMaxWidth().testTag("edit_slide_title_input")
-                        )
-                        OutlinedTextField(
-                            value = activeSlide.subtitle,
-                            onValueChange = { onUpdateSlide(activeSlide.copy(subtitle = it)) },
-                            label = { Text(strings.editSlideSubtitle) },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = activeSlide.bodyParagraph,
-                            onValueChange = { onUpdateSlide(activeSlide.copy(bodyParagraph = it)) },
-                            label = { Text(strings.editSlideParagraph) },
-                            minLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        OutlinedTextField(
-                            value = activeSlide.bullets.joinToString("\n"),
-                            onValueChange = { raw ->
-                                val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
-                                onUpdateSlide(activeSlide.copy(bullets = list))
-                            },
-                            label = { Text(strings.editSlideBullets) },
-                            minLines = 3,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        if (inspectorTab == 0) {
                             OutlinedTextField(
-                                value = activeSlide.sourcePageRef,
-                                onValueChange = { onUpdateSlide(activeSlide.copy(sourcePageRef = it)) },
-                                label = { Text(strings.sourcePagePrefix) },
-                                singleLine = true,
-                                modifier = Modifier.weight(0.35f)
+                                value = activeSlide.title,
+                                onValueChange = { onUpdateSlide(activeSlide.copy(title = it)) },
+                                label = { Text(strings.editSlideTitle) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth().testTag("edit_slide_title_input")
                             )
                             OutlinedTextField(
-                                value = activeSlide.imageCaption,
-                                onValueChange = { onUpdateSlide(activeSlide.copy(imageCaption = it)) },
-                                label = { Text(strings.editSlideCaption) },
-                                modifier = Modifier.weight(0.65f)
+                                value = activeSlide.subtitle,
+                                onValueChange = { onUpdateSlide(activeSlide.copy(subtitle = it)) },
+                                label = { Text(strings.editSlideSubtitle) },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             )
-                        }
-
-                        Text(strings.slideLayoutLabel, style = MaterialTheme.typography.titleSmall)
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            SlideLayoutType.entries.forEach { layout ->
-                                FilterChip(
-                                    selected = activeSlide.layoutType == layout,
-                                    onClick = { onUpdateSlide(activeSlide.copy(layoutType = layout)) },
-                                    label = { Text(if (isFa) layout.titleFa else layout.titleEn) }
+                            OutlinedTextField(
+                                value = activeSlide.bodyParagraph,
+                                onValueChange = { onUpdateSlide(activeSlide.copy(bodyParagraph = it)) },
+                                label = { Text(strings.editSlideParagraph) },
+                                shape = RoundedCornerShape(12.dp),
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = activeSlide.bullets.joinToString("\n"),
+                                onValueChange = { raw ->
+                                    val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                                    onUpdateSlide(activeSlide.copy(bullets = list))
+                                },
+                                label = { Text(strings.editSlideBullets) },
+                                shape = RoundedCornerShape(12.dp),
+                                minLines = 3,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            OutlinedTextField(
+                                value = activeSlide.speakerNotes,
+                                onValueChange = { onUpdateSlide(activeSlide.copy(speakerNotes = it)) },
+                                label = { Text(if (isFa) "یادداشت سخنران / نکات تدریس" else "Speaker & Teaching Notes") },
+                                shape = RoundedCornerShape(12.dp),
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                OutlinedTextField(
+                                    value = activeSlide.sourcePageRef,
+                                    onValueChange = { onUpdateSlide(activeSlide.copy(sourcePageRef = it)) },
+                                    label = { Text(strings.sourcePagePrefix) },
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(0.35f)
+                                )
+                                OutlinedTextField(
+                                    value = activeSlide.imageCaption,
+                                    onValueChange = { onUpdateSlide(activeSlide.copy(imageCaption = it)) },
+                                    label = { Text(strings.editSlideCaption) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(0.65f)
                                 )
                             }
-                        }
+                        } else {
+                            Text(strings.slideLayoutLabel, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                SlideLayoutType.entries.forEach { layout ->
+                                    FilterChip(
+                                        selected = activeSlide.layoutType == layout,
+                                        onClick = { onUpdateSlide(activeSlide.copy(layoutType = layout)) },
+                                        label = { Text(if (isFa) layout.titleFa else layout.titleEn) }
+                                    )
+                                }
+                            }
 
-                        Text("${strings.textScaleLabel}: ${(activeSlide.textScale * 100).toInt()}%", style = MaterialTheme.typography.titleSmall)
-                        Slider(
-                            value = activeSlide.textScale,
-                            onValueChange = { onUpdateSlide(activeSlide.copy(textScale = it)) },
-                            valueRange = 0.8f..1.25f
-                        )
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceContainer,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(modifier = Modifier.padding(12.dp)) {
+                                    Text(
+                                        text = "${strings.textScaleLabel}: ${(activeSlide.textScale * 100).toInt()}%",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Slider(
+                                        value = activeSlide.textScale,
+                                        onValueChange = { onUpdateSlide(activeSlide.copy(textScale = it)) },
+                                        valueRange = 0.8f..1.25f
+                                    )
+                                }
+                            }
 
-                        // Accent color swatches
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.CenterVertically) {
-                            val swatches = listOf("#1B3C2B", "#2D5A43", "#0F4C5C", "#8E6E24", "#5C2D2D")
-                            swatches.forEach { hex ->
-                                val selected = activeSlide.customAccentHex == hex
-                                Box(
-                                    modifier = Modifier
-                                        .size(34.dp)
-                                        .clip(CircleShape)
-                                        .background(parseHexColor(hex))
-                                        .border(
-                                            width = if (selected) 3.dp else 1.dp,
-                                            color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                                            shape = CircleShape
-                                        )
-                                        .clickable { onUpdateSlide(activeSlide.copy(customAccentHex = hex)) }
-                                )
+                            Text(
+                                text = if (isFa) "رنگ تاکیدی اسلاید" else "Slide Accent Swatch",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val swatches = listOf("#1B3C2B", "#2D5A43", "#0F4C5C", "#8E6E24", "#5C2D2D")
+                                swatches.forEach { hex ->
+                                    val selected = activeSlide.customAccentHex == hex
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(parseHexColor(hex))
+                                            .border(
+                                                width = if (selected) 3.dp else 1.dp,
+                                                color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                                                shape = CircleShape
+                                            )
+                                            .clickable { onUpdateSlide(activeSlide.copy(customAccentHex = hex)) }
+                                    )
+                                }
+                            }
+
+                            if (!activeSlide.imagePath.isNullOrBlank()) {
+                                OutlinedButton(
+                                    onClick = { onUpdateSlide(activeSlide.copy(imagePath = null, imageWarning = null)) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(if (isFa) "حذف تصویر از این اسلاید" else "Remove Visual from Slide")
+                                }
                             }
                         }
                     }
@@ -427,7 +643,7 @@ fun SlideStudioScreen(
                 OutlinedTextField(
                     value = instruction,
                     onValueChange = { instruction = it },
-                    label = { Text("Optional refinement instruction") },
+                    label = { Text(if (isFa) "دستور اختیاری برای اصلاح اسلاید" else "Optional refinement instruction") },
                     minLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -458,7 +674,7 @@ fun SlideStudioScreen(
                     OutlinedTextField(
                         value = prompt,
                         onValueChange = { prompt = it },
-                        label = { Text("Diagram / Illustration prompt") },
+                        label = { Text(if (isFa) "شرح تصویر یا دیاگرام علمی (انگلیسی بهتر است)" else "Diagram / Illustration prompt") },
                         minLines = 3,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -488,5 +704,44 @@ fun SlideStudioScreen(
             onUseOriginal = { onUseOriginalImage(safeIndex) },
             onDismiss = { showCompareDialog = false }
         )
+    }
+}
+
+@Composable
+private fun StudioInspectorTab(
+    selected: Boolean,
+    label: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainer,
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.Center,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

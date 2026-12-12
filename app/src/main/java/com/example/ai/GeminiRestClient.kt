@@ -62,9 +62,10 @@ class GeminiRestClient {
         apiKey: String,
         modelName: String,
         promptText: String,
-        images: List<InlineImage> = emptyList(),
+        images: List<GeminiRestClient.InlineImage> = emptyList(),
         responseSchemaJson: JSONObject? = null,
         maxOutputTokens: Int = 8192,
+        temperature: Double = 0.25,
         timeoutMs: Int = 35_000,
         keyId: String = ""
     ): String = withContext(Dispatchers.IO) {
@@ -85,14 +86,21 @@ class GeminiRestClient {
         val genConfig = JSONObject().apply {
             put("response_mime_type", "application/json")
             put("max_output_tokens", maxOutputTokens)
-            put("temperature", 0.2)
+            put("temperature", temperature)
             if (responseSchemaJson != null) {
                 put("response_schema", responseSchemaJson)
             }
         }
 
         val payload = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", parts)
+                )
+            )
             put("generationConfig", genConfig)
         }
 
@@ -130,10 +138,20 @@ class GeminiRestClient {
         }
 
         val payload = JSONObject().apply {
-            put("contents", JSONArray().put(JSONObject().put("parts", parts)))
+            put(
+                "contents",
+                JSONArray().put(
+                    JSONObject()
+                        .put("role", "user")
+                        .put("parts", parts)
+                )
+            )
             put(
                 "generationConfig",
-                JSONObject().put("responseModalities", JSONArray().put("IMAGE"))
+                JSONObject().put(
+                    "responseModalities",
+                    JSONArray().put("TEXT").put("IMAGE")
+                )
             )
         }
 
@@ -231,6 +249,7 @@ class GeminiRestClient {
                     )
                 }
             }
+            400 -> InvalidRequestException(modelName, msg)
             401, 403 -> KeyAuthenticationException(keyId, code, msg)
             404 -> ModelNotFoundException(modelName, msg)
             500, 502, 503, 504 -> UpstreamServerException(code, msg)

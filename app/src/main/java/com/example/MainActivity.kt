@@ -11,6 +11,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,38 +27,42 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
+import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Speed
-import androidx.compose.material3.CenterAlignedTopAppBar
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationBar
-import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -61,12 +70,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -76,7 +88,9 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.localization.LocalAppStrings
+import com.example.localization.UiLanguage
 import com.example.model.ExportRecord
+import com.example.model.HiradiaProject
 import com.example.security.configureAppCheck
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.TaskStatusBanner
@@ -87,7 +101,9 @@ import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.SlideStudioScreen
 import com.example.ui.screens.UploadAndOutlineScreen
 import com.example.ui.state.HiradiaViewModel
+import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.HiradiaTheme
+import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
 import java.io.File
 
@@ -109,7 +125,6 @@ private data class NavDestination(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Configure Firebase App Check with launch intent before UI or ViewModels.
         configureAppCheck(this, intent)
         enableEdgeToEdge()
 
@@ -226,9 +241,9 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
         listOf(
             NavDestination(HiradiaRoutes.DASHBOARD, Icons.Rounded.Home) { it.navDashboard },
             NavDestination(HiradiaRoutes.ANALYZE, Icons.Rounded.Description) { it.navAnalyze },
-            NavDestination(HiradiaRoutes.SETTINGS, Icons.Rounded.Settings) { it.navSettings },
             NavDestination(HiradiaRoutes.STUDIO, Icons.Rounded.Slideshow) { it.navStudio },
-            NavDestination(HiradiaRoutes.EXPORT, Icons.Rounded.FactCheck) { it.navExport }
+            NavDestination(HiradiaRoutes.EXPORT, Icons.Rounded.FactCheck) { it.navExport },
+            NavDestination(HiradiaRoutes.SETTINGS, Icons.Rounded.Settings) { it.navSettings }
         )
     }
 
@@ -248,31 +263,26 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
 
         Scaffold(
             contentWindowInsets = WindowInsets.safeDrawing,
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                Column {
-                    CenterAlignedTopAppBar(
-                        title = {
-                            Text(
-                                text = if (currentRoute == HiradiaRoutes.HELP) strings.helpAndGuide else strings.persianBrand,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        },
-                        actions = {
-                            IconButton(
-                                onClick = { navigateTo(HiradiaRoutes.HELP) },
-                                modifier = Modifier.testTag("topbar_help_button")
-                            ) {
-                                Icon(Icons.AutoMirrored.Rounded.HelpOutline, contentDescription = strings.helpAndGuide)
-                            }
-                        },
-                        colors = TopAppBarDefaults.centerAlignedTopAppBarColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            titleContentColor = MaterialTheme.colorScheme.primary
-                        )
+                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                    HiradiaEditorialTopBar(
+                        currentRoute = currentRoute,
+                        uiLanguage = uiLanguage,
+                        darkMode = darkMode,
+                        onToggleLanguage = { viewModel.toggleUiLanguage() },
+                        onToggleDarkMode = { viewModel.setDarkMode(!darkMode) },
+                        onOpenHelp = { navigateTo(HiradiaRoutes.HELP) }
                     )
+                    if (currentRoute != HiradiaRoutes.HELP && currentRoute != HiradiaRoutes.SETTINGS) {
+                        AcademicPipelineStepper(
+                            currentRoute = currentRoute,
+                            project = currentProject,
+                            isFa = uiLanguage == UiLanguage.FA,
+                            onSelectStage = navigateTo
+                        )
+                    }
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     TopToolbarAnalysisProgressStrip(
                         status = analysisStatus,
                         onOpenAnalyze = { navigateTo(HiradiaRoutes.ANALYZE) },
@@ -284,27 +294,12 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
             },
             bottomBar = {
                 if (!useRail) {
-                    NavigationBar(
-                        windowInsets = WindowInsets.navigationBars,
-                        containerColor = MaterialTheme.colorScheme.surface
-                    ) {
-                        navItems.forEach { item ->
-                            val selected = currentRoute == item.route
-                            NavigationBarItem(
-                                selected = selected,
-                                onClick = { navigateTo(item.route) },
-                                icon = { Icon(item.icon, contentDescription = item.labelSelector(strings)) },
-                                label = {
-                                    Text(
-                                        text = item.labelSelector(strings),
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                },
-                                modifier = Modifier.testTag("nav_${item.route}")
-                            )
-                        }
-                    }
+                    FloatingCapsuleBottomBar(
+                        navItems = navItems,
+                        currentRoute = currentRoute,
+                        strings = strings,
+                        onSelectRoute = navigateTo
+                    )
                 }
             }
         ) { innerPadding ->
@@ -316,7 +311,9 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                 if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier.fillMaxHeight().windowInsetsPadding(WindowInsets.navigationBars)
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .windowInsetsPadding(WindowInsets.navigationBars)
                     ) {
                         Spacer(modifier = Modifier.weight(0.1f))
                         navItems.forEach { item ->
@@ -324,7 +321,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                 selected = currentRoute == item.route,
                                 onClick = { navigateTo(item.route) },
                                 icon = { Icon(item.icon, contentDescription = item.labelSelector(strings)) },
-                                label = { Text(item.labelSelector(strings)) },
+                                label = { Text(item.labelSelector(strings), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                 modifier = Modifier.testTag("rail_${item.route}")
                             )
                         }
@@ -342,13 +339,18 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                     Box(modifier = Modifier.weight(1f).fillMaxSize()) {
                         NavHost(
                             navController = navController,
-                            startDestination = HiradiaRoutes.DASHBOARD
+                            startDestination = HiradiaRoutes.DASHBOARD,
+                            enterTransition = { fadeIn(animationSpec = tween(220)) },
+                            exitTransition = { fadeOut(animationSpec = tween(180)) }
                         ) {
                             composable(HiradiaRoutes.DASHBOARD) {
                                 DashboardScreen(
                                     uiLanguage = uiLanguage,
                                     recentProjects = recentProjects,
                                     exportHistory = exportHistory,
+                                    readyApiKeysCount = apiKeys.count { it.isAvailableAt() },
+                                    totalApiKeysCount = apiKeys.size,
+                                    activeModelName = executionConfig.primaryModel,
                                     onToggleLanguage = { viewModel.toggleUiLanguage() },
                                     onNewProject = {
                                         viewModel.startNewProject()
@@ -363,6 +365,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     },
                                     onDeleteProject = { viewModel.deleteProject(it) },
                                     onNavigateSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
+                                    onNavigateStudio = { navigateTo(HiradiaRoutes.STUDIO) },
                                     onNavigateExport = { navigateTo(HiradiaRoutes.EXPORT) },
                                     onNavigateHelp = { navigateTo(HiradiaRoutes.HELP) }
                                 )
@@ -477,6 +480,241 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
 }
 
 @Composable
+private fun HiradiaEditorialTopBar(
+    currentRoute: String,
+    uiLanguage: UiLanguage,
+    darkMode: Boolean,
+    onToggleLanguage: () -> Unit,
+    onToggleDarkMode: () -> Unit,
+    onOpenHelp: () -> Unit
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.primary,
+                border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.65f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoStories,
+                    contentDescription = strings.appName,
+                    tint = AntiqueGold,
+                    modifier = Modifier.padding(8.dp).size(20.dp)
+                )
+            }
+            Spacer(modifier = Modifier.width(10.dp))
+            Column {
+                Text(
+                    text = if (currentRoute == HiradiaRoutes.HELP) strings.helpAndGuide else strings.persianBrand,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isFa) "کارگاه علمی و طراحی اسلاید • نسخه ۱.۰.۷" else "Academic Atelier • v1.0.7",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            Surface(
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                modifier = Modifier
+                    .clickable(onClick = onToggleLanguage)
+                    .testTag("topbar_language_pill")
+            ) {
+                Text(
+                    text = if (isFa) "EN" else "FA",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                )
+            }
+            IconButton(
+                onClick = onToggleDarkMode,
+                modifier = Modifier.size(44.dp).testTag("topbar_theme_toggle")
+            ) {
+                Icon(
+                    imageVector = if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
+                    contentDescription = strings.darkModeLabel,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            IconButton(
+                onClick = onOpenHelp,
+                modifier = Modifier.size(44.dp).testTag("topbar_help_button")
+            ) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
+                    contentDescription = strings.helpAndGuide,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun AcademicPipelineStepper(
+    currentRoute: String,
+    project: HiradiaProject,
+    isFa: Boolean,
+    onSelectStage: (String) -> Unit
+) {
+    val hasDocs = project.documents.isNotEmpty()
+    val hasOutline = project.outline?.sections?.isNotEmpty() == true
+    val hasSlides = project.slides.isNotEmpty()
+    val hasQc = project.qcReport != null
+
+    val stages = listOf(
+        Triple(HiradiaRoutes.DASHBOARD, if (isFa) "۱. شروع" else "1. Start", hasDocs),
+        Triple(HiradiaRoutes.ANALYZE, if (isFa) "۲. ساختار" else "2. Outline", hasOutline),
+        Triple(HiradiaRoutes.STUDIO, if (isFa) "۳. استودیو" else "3. Studio", hasSlides),
+        Triple(HiradiaRoutes.EXPORT, if (isFa) "۴. خروجی" else "4. Export", hasQc)
+    )
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 14.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        stages.forEach { (route, label, completed) ->
+            val active = currentRoute == route
+            val bg = when {
+                active -> MaterialTheme.colorScheme.primary
+                completed -> ScientificSuccess.copy(alpha = 0.13f)
+                else -> MaterialTheme.colorScheme.surfaceContainer
+            }
+            val fg = when {
+                active -> MaterialTheme.colorScheme.onPrimary
+                completed -> ScientificSuccess
+                else -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = bg,
+                border = if (active) BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.65f)) else null,
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable { onSelectStage(route) }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    if (completed && !active) {
+                        Icon(
+                            imageVector = Icons.Rounded.Check,
+                            contentDescription = null,
+                            tint = fg,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                    }
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                        color = fg,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun FloatingCapsuleBottomBar(
+    navItems: List<NavDestination>,
+    currentRoute: String,
+    strings: com.example.localization.AppStrings,
+    onSelectRoute: (String) -> Unit
+) {
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .windowInsetsPadding(WindowInsets.navigationBars)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = MaterialTheme.colorScheme.surface,
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+            shadowElevation = 8.dp,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 6.dp, vertical = 6.dp),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                navItems.forEach { item ->
+                    val selected = currentRoute == item.route
+                    val pillColor = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent
+                    val iconTint = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+                    val labelColor = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(pillColor)
+                            .clickable { onSelectRoute(item.route) }
+                            .padding(vertical = 7.dp, horizontal = 4.dp)
+                            .testTag("nav_${item.route}")
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.labelSelector(strings),
+                            tint = if (selected) AntiqueGold else iconTint,
+                            modifier = Modifier.size(21.dp)
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = item.labelSelector(strings),
+                            color = labelColor,
+                            fontSize = 10.2.sp,
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun TopToolbarAnalysisProgressStrip(
     status: AnalysisLiveStatus,
     onOpenAnalyze: () -> Unit,
@@ -533,7 +771,7 @@ private fun TopToolbarAnalysisProgressStrip(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (status.isRunning) {
-                            IconButton(onClick = onPause, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = onPause, modifier = Modifier.size(40.dp)) {
                                 Icon(
                                     imageVector = Icons.Rounded.Pause,
                                     contentDescription = "Pause",
@@ -542,7 +780,7 @@ private fun TopToolbarAnalysisProgressStrip(
                                 )
                             }
                         } else if (status.isPausedByUser) {
-                            IconButton(onClick = onResume, modifier = Modifier.size(36.dp)) {
+                            IconButton(onClick = onResume, modifier = Modifier.size(40.dp)) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "Resume",
@@ -551,7 +789,7 @@ private fun TopToolbarAnalysisProgressStrip(
                                 )
                             }
                         }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(36.dp)) {
+                        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Cancel,
                                 contentDescription = "Cancel",
@@ -564,7 +802,7 @@ private fun TopToolbarAnalysisProgressStrip(
                 if (status.totalUnits > 0) {
                     LinearProgressIndicator(
                         progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.03f, 1f) },
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier.fillMaxWidth().clip(CircleShape)
                     )
                 } else {
                     LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
@@ -573,4 +811,3 @@ private fun TopToolbarAnalysisProgressStrip(
         }
     }
 }
-

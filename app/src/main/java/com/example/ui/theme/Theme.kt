@@ -34,7 +34,12 @@ private val HiradiaLightColorScheme = lightColorScheme(
     onSurface = ForestInk,
     surfaceVariant = WarmSandCard,
     onSurfaceVariant = MutedBotanicalInk,
+    surfaceContainerLowest = Color.White,
+    surfaceContainerLow = WarmIvory,
+    surfaceContainer = WarmSandElevated,
+    surfaceContainerHigh = WarmSandCard,
     outline = WarmBorder,
+    outlineVariant = WarmBorder.copy(alpha = 0.55f),
     error = ScientificError,
     onError = Color.White,
     errorContainer = ScientificErrorBg,
@@ -42,15 +47,15 @@ private val HiradiaLightColorScheme = lightColorScheme(
 )
 
 private val HiradiaDarkColorScheme = darkColorScheme(
-    primary = BotanicalGreen500,
-    onPrimary = Color.White,
-    primaryContainer = BotanicalGreen900,
+    primary = BotanicalMintGlow,
+    onPrimary = DarkBotanicalBg,
+    primaryContainer = BotanicalGreen800,
     onPrimaryContainer = DarkCreamInk,
     secondary = AntiqueGold,
     onSecondary = DarkBotanicalBg,
     secondaryContainer = Color(0xFF3E3219),
     onSecondaryContainer = AntiqueGoldContainer,
-    tertiary = BotanicalGreen700,
+    tertiary = BotanicalGreen500,
     onTertiary = Color.White,
     background = DarkBotanicalBg,
     onBackground = DarkCreamInk,
@@ -58,7 +63,12 @@ private val HiradiaDarkColorScheme = darkColorScheme(
     onSurface = DarkCreamInk,
     surfaceVariant = DarkBotanicalCard,
     onSurfaceVariant = DarkSageInk,
+    surfaceContainerLowest = DarkBotanicalBg,
+    surfaceContainerLow = DarkBotanicalSurface,
+    surfaceContainer = DarkBotanicalCard,
+    surfaceContainerHigh = DarkBotanicalElevated,
     outline = DarkBotanicalBorder,
+    outlineVariant = DarkBotanicalBorder.copy(alpha = 0.55f),
     error = Color(0xFFF2B8B5),
     onError = Color(0xFF601410),
     errorContainer = Color(0xFF8C1D18),
@@ -66,10 +76,10 @@ private val HiradiaDarkColorScheme = darkColorScheme(
 )
 
 val HiradiaShapes = Shapes(
-    small = RoundedCornerShape(10.dp),
-    medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
-    extraLarge = RoundedCornerShape(28.dp)
+    small = RoundedCornerShape(12.dp),
+    medium = RoundedCornerShape(18.dp),
+    large = RoundedCornerShape(24.dp),
+    extraLarge = RoundedCornerShape(30.dp)
 )
 
 @Composable

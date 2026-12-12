@@ -1,12 +1,15 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,19 +23,24 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FolderOpen
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -46,11 +54,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,37 +74,47 @@ import com.example.localization.UiLanguage
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
 import com.example.ui.theme.AntiqueGold
+import com.example.ui.theme.BotanicalGreen700
 import com.example.ui.theme.BotanicalGreen900
+import com.example.ui.theme.ScientificSuccess
+import com.example.ui.theme.ScientificWarning
 import java.text.DateFormat
 import java.util.Date
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     uiLanguage: UiLanguage,
     recentProjects: List<HiradiaProject>,
     exportHistory: List<ExportRecord>,
+    readyApiKeysCount: Int = 0,
+    totalApiKeysCount: Int = 0,
+    activeModelName: String = "gemini-3.5-flash-lite",
     onToggleLanguage: () -> Unit,
     onNewProject: () -> Unit,
     onPickDocuments: () -> Unit,
     onOpenProject: (HiradiaProject) -> Unit,
     onDeleteProject: (String) -> Unit,
     onNavigateSettings: () -> Unit,
+    onNavigateStudio: () -> Unit = {},
     onNavigateExport: () -> Unit,
     onNavigateHelp: () -> Unit
 ) {
     val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
-            modifier = Modifier.widthIn(max = 760.dp).fillMaxSize(),
+            modifier = Modifier.widthIn(max = 780.dp).fillMaxSize(),
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Hero Brand Banner
+            // 1. Asymmetric Observatory Hero Masthead
             item {
                 Card(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     colors = CardDefaults.cardColors(containerColor = BotanicalGreen900),
+                    border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Box(modifier = Modifier.fillMaxWidth()) {
@@ -98,85 +122,129 @@ fun DashboardScreen(
                             painter = painterResource(id = R.drawable.img_hero_botanical_1796927090508),
                             contentDescription = "HIRADIA Botanical Scientific Banner",
                             contentScale = ContentScale.Crop,
-                            alpha = 0.24f,
+                            alpha = 0.22f,
                             modifier = Modifier.matchParentSize()
                         )
                         Box(
                             modifier = Modifier
                                 .matchParentSize()
                                 .background(
-                                    Brush.verticalGradient(
+                                    Brush.linearGradient(
                                         listOf(
-                                            BotanicalGreen900.copy(alpha = 0.72f),
-                                            BotanicalGreen900.copy(alpha = 0.94f)
+                                            BotanicalGreen900.copy(alpha = 0.80f),
+                                            BotanicalGreen700.copy(alpha = 0.88f),
+                                            BotanicalGreen900.copy(alpha = 0.96f)
                                         )
                                     )
                                 )
                         )
+                        // Subtle geometric astronomical/botanical rings
+                        Canvas(modifier = Modifier.matchParentSize()) {
+                            val ringColor = AntiqueGold.copy(alpha = 0.14f)
+                            val cx = size.width * 0.86f
+                            val cy = size.height * 0.22f
+                            drawCircle(color = ringColor, radius = 92f, center = Offset(cx, cy), style = Stroke(width = 1.6f))
+                            drawCircle(color = ringColor, radius = 148f, center = Offset(cx, cy), style = Stroke(width = 1.1f))
+                            drawCircle(color = AntiqueGold.copy(alpha = 0.24f), radius = 4f, center = Offset(cx - 92f, cy))
+                        }
+
                         Column(
                             modifier = Modifier.padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(
-                                        color = AntiqueGold.copy(alpha = 0.18f),
-                                        shape = RoundedCornerShape(12.dp),
-                                        border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.6f))
+                                Surface(
+                                    color = AntiqueGold.copy(alpha = 0.18f),
+                                    shape = RoundedCornerShape(20.dp),
+                                    border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.55f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Icon(
                                             imageVector = Icons.Rounded.AutoStories,
                                             contentDescription = strings.appName,
                                             tint = AntiqueGold,
-                                            modifier = Modifier.padding(8.dp).size(24.dp)
+                                            modifier = Modifier.size(16.dp)
                                         )
-                                    }
-                                    Spacer(modifier = Modifier.width(12.dp))
-                                    Column {
+                                        Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = strings.persianBrand,
-                                            style = MaterialTheme.typography.titleLarge,
-                                            color = Color.White,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                        Text(
-                                            text = strings.tagline,
+                                            text = if (isFa) "هیرادیا • نسخه ۱.۰.۷" else "HIRADIA • v1.0.7",
                                             style = MaterialTheme.typography.labelMedium,
-                                            color = AntiqueGold
+                                            color = AntiqueGold,
+                                            fontWeight = FontWeight.Bold
                                         )
                                     }
                                 }
+
                                 FilledTonalButton(
                                     onClick = onToggleLanguage,
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = Color.White.copy(alpha = 0.14f),
+                                        contentColor = Color.White
+                                    ),
                                     modifier = Modifier.heightIn(min = 48.dp).testTag("toggle_language_button")
                                 ) {
                                     Icon(Icons.Rounded.Language, contentDescription = strings.languageSwitchLabel, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(if (uiLanguage == UiLanguage.FA) "EN" else "فارسی")
+                                    Text(if (isFa) "EN" else "فارسی")
                                 }
                             }
 
-                            Text(
-                                text = strings.subtitleEngine,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = Color(0xFFEBE5D8)
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = if (isFa) "آزمایشگاه هوشمند تدوین اسلاید و جزوه علمی" else "Academic Slide & Study-Note Atelier",
+                                    style = MaterialTheme.typography.headlineSmall,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = strings.subtitleEngine,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = Color(0xFFE9E2D2)
+                                )
+                            }
+
+                            // Telemetry Strip inside Hero
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                HeroStatChip(
+                                    icon = Icons.Rounded.Key,
+                                    text = if (isFa) "کلید آماده: $readyApiKeysCount از $totalApiKeysCount" else "Keys Ready: $readyApiKeysCount/$totalApiKeysCount",
+                                    accent = if (readyApiKeysCount > 0) Color(0xFF8BE2AE) else Color(0xFFFAD38C)
+                                )
+                                HeroStatChip(
+                                    icon = Icons.Rounded.Bolt,
+                                    text = activeModelName,
+                                    mono = true
+                                )
+                                HeroStatChip(
+                                    icon = Icons.Rounded.Description,
+                                    text = if (isFa) "${recentProjects.size} پروژه" else "${recentProjects.size} projects"
+                                )
+                            }
 
                             Row(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.fillMaxWidth().padding(top = 4.dp)
+                                modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
                             ) {
                                 Button(
                                     onClick = onNewProject,
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = AntiqueGold,
+                                        contentColor = BotanicalGreen900
+                                    ),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("new_project_button")
                                 ) {
                                     Icon(Icons.Rounded.Add, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.newProject, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(strings.newProject, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = onNavigateHelp,
@@ -193,124 +261,167 @@ fun DashboardScreen(
                 }
             }
 
-            // Upload Dropzone Card
+            // 2. Tactile Dashed Document Dropzone Portal
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+                val dashColor = MaterialTheme.colorScheme.secondary
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable(onClick = onPickDocuments)
                         .testTag("upload_dropzone_card")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(20.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            shape = RoundedCornerShape(16.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.CloudUpload,
-                                contentDescription = strings.uploadDocumentsTitle,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(14.dp).size(32.dp)
+                    Box(modifier = Modifier.fillMaxWidth()) {
+                        Canvas(modifier = Modifier.matchParentSize().padding(6.dp)) {
+                            drawRoundRect(
+                                color = dashColor.copy(alpha = 0.5f),
+                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                style = Stroke(
+                                    width = 1.6.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(14f, 10f), 0f)
+                                )
                             )
                         }
-                        Text(
-                            text = strings.uploadDocumentsTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = strings.uploadDocumentsSubtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = strings.supportedFormatsHint,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Button(
-                            onClick = onPickDocuments,
-                            modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_pick_files_button")
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(22.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Rounded.FolderOpen, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(strings.pickFilesButton)
-                        }
-                    }
-                }
-            }
-
-            // Quick Actions Row (Project Settings & Export History)
-            item {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 64.dp)
-                            .clickable(onClick = onNavigateSettings)
-                            .testTag("quick_settings_card")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.Settings, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(strings.navSettings, style = MaterialTheme.typography.titleSmall)
-                        }
-                    }
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surface,
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 64.dp)
-                            .clickable(onClick = onNavigateExport)
-                            .testTag("quick_exports_card")
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Rounded.DownloadDone, contentDescription = null, tint = MaterialTheme.colorScheme.secondary)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column {
-                                Text(strings.exportHistoryTitle, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text("${exportHistory.size}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer,
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CloudUpload,
+                                    contentDescription = strings.uploadDocumentsTitle,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(14.dp).size(30.dp)
+                                )
+                            }
+                            Text(
+                                text = strings.uploadDocumentsTitle,
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = strings.uploadDocumentsSubtitle,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                listOf("PDF", "DOCX", "PPTX", "IMG").forEach { fmt ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = fmt,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Button(
+                                onClick = onPickDocuments,
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("dashboard_pick_files_button")
+                            ) {
+                                Icon(Icons.Rounded.FolderOpen, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(strings.pickFilesButton)
                             }
                         }
                     }
                 }
             }
 
-            // Recent Projects Header
+            // 3. 2x2 Bento Quick-Access Workspace Grid
             item {
-                Text(
-                    text = strings.recentProjectsTitle,
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        BentoActionTile(
+                            icon = Icons.Rounded.Settings,
+                            title = strings.navSettings,
+                            subtitle = if (isFa) "استخر کلید، مدل و سبک نگارش" else "Keys, Model & Styling",
+                            tint = MaterialTheme.colorScheme.primary,
+                            onClick = onNavigateSettings,
+                            modifier = Modifier.weight(1f).testTag("quick_settings_card")
+                        )
+                        BentoActionTile(
+                            icon = Icons.Rounded.DownloadDone,
+                            title = strings.exportHistoryTitle,
+                            subtitle = if (isFa) "${exportHistory.size} فایل ذخیره‌شده" else "${exportHistory.size} exported file(s)",
+                            tint = MaterialTheme.colorScheme.secondary,
+                            onClick = onNavigateExport,
+                            modifier = Modifier.weight(1f).testTag("quick_exports_card")
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                        BentoActionTile(
+                            icon = Icons.Rounded.Slideshow,
+                            title = strings.navStudio,
+                            subtitle = if (isFa) "پیش‌نمایش، چیدمان و تصویرسازی" else "Preview, Layout & Visuals",
+                            tint = ScientificSuccess,
+                            onClick = onNavigateStudio,
+                            modifier = Modifier.weight(1f)
+                        )
+                        BentoActionTile(
+                            icon = Icons.Rounded.Key,
+                            title = if (isFa) "سلامت کلیدهای API" else "API Key Pool",
+                            subtitle = if (readyApiKeysCount == 0 && totalApiKeysCount == 0) {
+                                if (isFa) "نیازمند ثبت کلید جمنای" else "Add a Gemini key"
+                            } else {
+                                if (isFa) "$readyApiKeysCount کلید آماده پردازش" else "$readyApiKeysCount healthy key(s)"
+                            },
+                            tint = if (readyApiKeysCount > 0) ScientificSuccess else ScientificWarning,
+                            onClick = onNavigateSettings,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            // 4. Recent Projects Archive
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = strings.recentProjectsTitle,
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground
+                    )
+                    if (recentProjects.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "${recentProjects.size}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
             }
 
             if (recentProjects.isEmpty()) {
                 item {
                     Card(
-                        shape = RoundedCornerShape(20.dp),
+                        shape = RoundedCornerShape(22.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier.fillMaxWidth()
@@ -340,8 +451,19 @@ fun DashboardScreen(
                 }
             } else {
                 items(recentProjects, key = { it.id }) { proj ->
+                    val statusLabel = when {
+                        proj.slides.isNotEmpty() -> if (isFa) "${proj.slides.size} اسلاید آماده" else "${proj.slides.size} slides ready"
+                        proj.outline != null -> if (isFa) "${proj.outline.sections.size} سرفصل" else "${proj.outline.sections.size} sections"
+                        else -> if (isFa) "سند خام" else "Draft"
+                    }
+                    val statusColor = when {
+                        proj.slides.isNotEmpty() -> ScientificSuccess
+                        proj.outline != null -> MaterialTheme.colorScheme.secondary
+                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+
                     Card(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
                         modifier = Modifier
@@ -355,30 +477,49 @@ fun DashboardScreen(
                         ) {
                             Surface(
                                 color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(14.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Rounded.Description,
+                                    imageVector = if (proj.slides.isNotEmpty()) Icons.Rounded.Slideshow else Icons.Rounded.Description,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(10.dp)
+                                    modifier = Modifier.padding(11.dp).size(22.dp)
                                 )
                             }
                             Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
                                     text = proj.title,
                                     style = MaterialTheme.typography.titleMedium,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                                val dateStr = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
-                                    .format(Date(proj.updatedAt))
-                                Text(
-                                    text = "${proj.documents.size} docs • ${proj.slides.size} slides • $dateStr",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Surface(
+                                        color = statusColor.copy(alpha = 0.13f),
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = statusLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = statusColor,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                    val dateStr = DateFormat.getDateTimeInstance(DateFormat.SHORT, DateFormat.SHORT)
+                                        .format(Date(proj.updatedAt))
+                                    Text(
+                                        text = "${proj.documents.size} ${if (isFa) "فایل" else "doc"} • $dateStr",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
                             }
                             IconButton(
                                 onClick = { onDeleteProject(proj.id) },
@@ -393,6 +534,81 @@ fun DashboardScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeroStatChip(
+    icon: ImageVector,
+    text: String,
+    accent: Color = Color(0xFFF6EFE0),
+    mono: Boolean = false
+) {
+    Surface(
+        color = Color.White.copy(alpha = 0.11f),
+        shape = RoundedCornerShape(12.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(14.dp))
+            Spacer(modifier = Modifier.width(5.dp))
+            Text(
+                text = text,
+                style = MaterialTheme.typography.labelSmall,
+                fontFamily = if (mono) FontFamily.Monospace else null,
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun BentoActionTile(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    tint: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        modifier = modifier
+            .heightIn(min = 86.dp)
+            .clickable(onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                color = tint.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(10.dp)
+            ) {
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.padding(7.dp).size(19.dp))
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
