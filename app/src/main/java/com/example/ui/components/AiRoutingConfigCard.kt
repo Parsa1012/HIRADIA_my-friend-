@@ -203,6 +203,23 @@ fun AiEngineConfigSection(
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Text(
+                    text = if (isFa) {
+                        "صف‌بندی با تاخیر: ${config.requestSpacingMs}ms • Retry بازگشت نمایی: ${config.retryBaseDelayMs / 1000.0}s+ • سقف سهمیه کلید: ${config.perKeyRpmLimit} در دقیقه • وقفه مدار: ۵ خطای متوالی"
+                    } else {
+                        "Queue spacing: ${config.requestSpacingMs}ms • Exponential retry base: ${config.retryBaseDelayMs}ms • Per-key cap: ${config.perKeyRpmLimit} RPM • Circuit breaker: 5 failures"
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(10.dp)
+                )
+            }
         }
     }
 }

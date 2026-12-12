@@ -60,6 +60,7 @@ private const val IMAGE_TIMEOUT_MS = 60_000L
 class RecoverableAnalysisException(
     val userMessage: String,
     val suggestedDelayMs: Long = 8_000L,
+    val exceptionType: String? = null,
     cause: Throwable? = null
 ) : Exception(userMessage, cause)
 
@@ -69,14 +70,20 @@ data class AnalysisProgressUpdate(
     val totalUnits: Int,
     val currentModel: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
     val currentPageLabel: String = "",
-    val logMessage: String? = null
+    val logMessage: String? = null,
+    val circuitState: CircuitState = CircuitState.CLOSED,
+    val circuitFailures: Int = 0,
+    val exceptionType: String? = null
 )
 
 class ScientificAiEngine(
     private val context: Context,
     private val documentProcessor: DocumentProcessor,
     private val apiKeyPool: ApiKeyPoolManager,
-    private val restClient: GeminiRestClient = GeminiRestClient()
+    private val restClient: GeminiRestClient = GeminiRestClient(),
+    val eventLogger: AiEventLogger = AiEventLogger(),
+    val circuitBreaker: AiCircuitBreaker = AiCircuitBreaker(eventLogger = eventLogger),
+    val requestQueue: StaggeredRequestQueue = StaggeredRequestQueue(eventLogger = eventLogger)
 ) {
     private val transientHttpRegex = Regex("\\b(?:429|503|504)\\b")
     private val nonTransientHttpRegex = Regex("\\b(?:400|401|403)\\b")
@@ -133,18 +140,19 @@ class ScientificAiEngine(
         rawBitmapsForFirebase: List<Bitmap> = emptyList(),
         restSchema: JSONObject,
         firebaseSchema: Schema,
+        requestLabel: String = "JSON",
         onLog: (String) -> Unit = {}
     ): String {
         if (apiKeyPool.hasAnyEnabledKey()) {
-            val cfg = apiKeyPool.executionConfig.value
-            return executeViaKeyPool(onLog) { apiKey, modelName, timeoutMs ->
+            return executeViaKeyPool(requestLabel = requestLabel, onLog = onLog) { apiKey, keyId, modelName, timeoutMs ->
                 restClient.generateJson(
                     apiKey = apiKey,
                     modelName = modelName,
                     promptText = promptText,
                     images = images,
                     responseSchemaJson = restSchema,
-                    timeoutMs = timeoutMs
+                    timeoutMs = timeoutMs,
+                    keyId = keyId
                 )
             }
         }
@@ -187,8 +195,9 @@ class ScientificAiEngine(
     }
 
     private suspend fun <T> executeViaKeyPool(
+        requestLabel: String = "Task",
         onLog: (String) -> Unit,
-        block: suspend (apiKey: String, modelName: String, timeoutMs: Int) -> T
+        block: suspend (apiKey: String, keyId: String, modelName: String, timeoutMs: Int) -> T
     ): T {
         val cfg = apiKeyPool.executionConfig.value
         val modelChain = GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
@@ -200,7 +209,17 @@ class ScientificAiEngine(
 
         for (attempt in 1..maxAttempts) {
             currentCoroutineContext().ensureActive()
-            val activeModel = modelChain[modelIdx]
+
+            try {
+                circuitBreaker.beforeRequest { line -> onLog(line) }
+            } catch (openEx: CircuitBreakerOpenException) {
+                throw RecoverableAnalysisException(
+                    userMessage = openEx.userMessageFa,
+                    suggestedDelayMs = openEx.openRemainingMs.coerceIn(5_000L, 45_000L),
+                    exceptionType = openEx.errorCode,
+                    cause = openEx
+                )
+            }
 
             var keyEntry = apiKeyPool.acquireKey(
                 excludedIds = triedKeysInRound,
@@ -208,18 +227,27 @@ class ScientificAiEngine(
             )
 
             if (keyEntry == null) {
-                // If all keys were tried on current model and model switching is allowed, step to next valid model
                 if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size && triedKeysInRound.isNotEmpty()) {
                     modelIdx++
                     triedKeysInRound.clear()
                     val nextModel = modelChain[modelIdx]
-                    onLog("سوییچ به مدل جایگزین معتبر: $nextModel")
+                    eventLogger.log(
+                        AiEventSeverity.INFO,
+                        "ModelRouter",
+                        "سوییچ به مدل جایگزین معتبر: $nextModel",
+                        onLiveLine = onLog
+                    )
                     keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
                 } else {
                     val waitMs = apiKeyPool.earliestCooldownRemainingMs()
                     if (waitMs in 1L..15_000L) {
                         val waitSec = ((waitMs + 999L) / 1000L)
-                        onLog("همه کلیدها در خنک‌سازی هستند؛ انتظار ${waitSec}s...")
+                        eventLogger.log(
+                            AiEventSeverity.WARN,
+                            "KeyPool",
+                            "همه کلیدها در خنک‌سازی یا پایان سهمیه هستند؛ انتظار ${waitSec}s...",
+                            onLiveLine = onLog
+                        )
                         delay(waitMs + 250L)
                         triedKeysInRound.clear()
                         keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode)
@@ -230,95 +258,194 @@ class ScientificAiEngine(
             if (keyEntry == null) {
                 val summary = apiKeyPool.currentSummary()
                 if (summary.invalidCount >= summary.enabledCount && summary.enabledCount > 0) {
-                    throw IllegalStateException("همه کلیدهای فعال نامعتبر هستند (۴۰۱/۴۰۳). لطفاً کلیدهای تنظیمات را بررسی کنید.")
+                    val authEx = KeyAuthenticationException("pool", 401, "همه کلیدهای فعال نامعتبر هستند.")
+                    eventLogger.log(AiEventSeverity.CRITICAL, "KeyPool", authEx.userMessageFa, authEx, onLog)
+                    throw authEx
                 }
                 val cdMs = apiKeyPool.earliestCooldownRemainingMs().coerceIn(5_000L, 35_000L)
+                val poolEx = QuotaExhaustedException("pool", cdMs, "کلیدهای فعال در حال بازیابی سهمیه هستند.")
+                eventLogger.log(AiEventSeverity.WARN, "KeyPool", poolEx.userMessageFa, poolEx, onLog)
                 throw RecoverableAnalysisException(
-                    userMessage = "همه کلیدها موقتاً در خنک‌سازی یا محدودیت هستند؛ ادامه خودکار پس از ${cdMs / 1000} ثانیه.",
+                    userMessage = "همه کلیدها موقتاً در خنک‌سازی یا محدودیت سهمیه هستند؛ ادامه خودکار پس از ${cdMs / 1000} ثانیه.",
                     suggestedDelayMs = cdMs,
-                    cause = lastException
+                    exceptionType = poolEx.errorCode,
+                    cause = lastException ?: poolEx
                 )
             }
+
+            if (keyEntry.quotaUsagePercent() >= 100) {
+                eventLogger.log(
+                    AiEventSeverity.INFO,
+                    "QuotaTracker",
+                    "${keyEntry.label} به سقف سهمیه لحظه‌ای (${keyEntry.minuteQuotaLimit} درخواست/دقیقه) رسید؛ درخواست بعدی به کلید سالم منتقل می‌شود.",
+                    onLiveLine = onLog
+                )
+            }
+
+            // Staggered delayed queue prevents simultaneous bursts at the server
+            requestQueue.awaitTurn(
+                minSpacingMs = cfg.requestSpacingMs,
+                label = "$requestLabel • ${keyEntry.label}",
+                onLiveLine = onLog
+            )
 
             val modelForCall = modelChain[modelIdx]
             try {
-                val result = block(keyEntry.apiKey, modelForCall, cfg.requestTimeoutMs)
+                val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, cfg.requestTimeoutMs)
                 apiKeyPool.markSuccess(keyEntry.id)
+                circuitBreaker.recordSuccess { line -> onLog(line) }
                 return result
             } catch (e: CancellationException) {
                 throw e
-            } catch (e: GeminiHttpException) {
+            } catch (e: QuotaExhaustedException) {
                 lastException = e
-                when (e.statusCode) {
-                    429 -> {
-                        val cdMs = (e.retryAfterMs ?: 40_000L).coerceIn(12_000L, 120_000L)
-                        apiKeyPool.markCooldown(keyEntry.id, cdMs, e.message)
-                        triedKeysInRound += keyEntry.id
-                        onLog("اولویت ${keyEntry.priority} (${keyEntry.label}): محدودیت 429 ← خنک‌سازی ${cdMs / 1000}s و سوییچ به کلید بعدی")
-                    }
-                    401, 403 -> {
-                        apiKeyPool.markInvalid(keyEntry.id, e.message)
-                        triedKeysInRound += keyEntry.id
-                        onLog("${keyEntry.label} (${keyEntry.maskedKey()}): نامعتبر (${e.statusCode}) ← جابه‌جایی به کلید بعدی")
-                    }
-                    404 -> {
-                        if (modelIdx + 1 < modelChain.size) {
-                            modelIdx++
-                            onLog("مدل $modelForCall در دسترس نیست (404) ← سوییچ به مدل معتبر ${modelChain[modelIdx]}")
-                        } else {
-                            triedKeysInRound += keyEntry.id
-                        }
-                    }
-                    500, 502, 503, 504 -> {
-                        apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.message)
-                        triedKeysInRound += keyEntry.id
-                        if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
-                            modelIdx++
-                            onLog("خطای سرور ${e.statusCode} روی ${keyEntry.label} ← سوییچ کلید و مدل به ${modelChain[modelIdx]}")
-                        } else {
-                            onLog("خطای موقت سرور (${e.statusCode}) در ${keyEntry.label} ← رفتن به کلید بعدی")
-                        }
-                        delay(500L * attempt.coerceAtMost(4))
-                    }
-                    else -> {
-                        triedKeysInRound += keyEntry.id
-                        onLog("خطا در ${keyEntry.label}: ${e.message}")
-                    }
+                apiKeyPool.markQuotaExhausted(keyEntry.id, e.resetDelayMs, e.userMessageFa)
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                triedKeysInRound += keyEntry.id
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
+                eventLogger.log(
+                    AiEventSeverity.WARN,
+                    "QuotaTracker",
+                    "${keyEntry.label}: سهمیه پر شد ← خروج فوری از چرخه و انتظار ${retryWaitMs / 1000.0}s پیش از کلید سالم بعدی",
+                    e,
+                    onLog
+                )
+                delay(retryWaitMs)
+            } catch (e: RateLimitException) {
+                lastException = e
+                apiKeyPool.markCooldown(keyEntry.id, e.retryAfterMs, e.userMessageFa)
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                triedKeysInRound += keyEntry.id
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 14_000L)
+                eventLogger.log(
+                    AiEventSeverity.WARN,
+                    "RateLimit",
+                    "${keyEntry.label} (اولویت ${keyEntry.priority}): 429 ← خنک‌سازی ${e.retryAfterMs / 1000}s و مکث بازگشتی ${retryWaitMs / 1000.0}s پیش از کلید بعدی",
+                    e,
+                    onLog
+                )
+                delay(retryWaitMs)
+            } catch (e: KeyAuthenticationException) {
+                lastException = e
+                apiKeyPool.markInvalid(keyEntry.id, e.userMessageFa)
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                triedKeysInRound += keyEntry.id
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
+                eventLogger.log(
+                    AiEventSeverity.ERROR,
+                    "Auth",
+                    "${keyEntry.label} (${keyEntry.maskedKey()}): نامعتبر (${e.statusCode}) ← انتقال به کلید سالم پس از ${retryWaitMs / 1000.0}s",
+                    e,
+                    onLog
+                )
+                delay(retryWaitMs)
+            } catch (e: ModelNotFoundException) {
+                lastException = e
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
+                if (modelIdx + 1 < modelChain.size) {
+                    modelIdx++
+                    eventLogger.log(
+                        AiEventSeverity.WARN,
+                        "ModelRouter",
+                        "مدل $modelForCall یافت نشد (404) ← سوییچ به ${modelChain[modelIdx]} پس از ${retryWaitMs / 1000.0}s",
+                        e,
+                        onLog
+                    )
+                } else {
+                    triedKeysInRound += keyEntry.id
+                    eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
                 }
-            } catch (e: SocketTimeoutException) {
+                delay(retryWaitMs)
+            } catch (e: UpstreamServerException) {
                 lastException = e
-                apiKeyPool.markCooldown(keyEntry.id, 18_000L, "Timeout (${cfg.requestTimeoutMs / 1000}s)")
+                apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.userMessageFa)
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
                 if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
                     modelIdx++
-                    onLog("Timeout در ${keyEntry.label} ← سوییچ کلید و مدل (${modelChain[modelIdx]})")
-                } else {
-                    onLog("Timeout در ${keyEntry.label} ← سوییچ خودکار به کلید بعدی")
                 }
-            } catch (e: UnknownHostException) {
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
+                eventLogger.log(
+                    AiEventSeverity.ERROR,
+                    "UpstreamServer",
+                    "خطای سرور ${e.statusCode} در ${keyEntry.label} ← مکث ${retryWaitMs / 1000.0}s و چرخش به کلید سالم بعدی",
+                    e,
+                    onLog
+                )
+                delay(retryWaitMs)
+            } catch (e: NetworkTimeoutException) {
                 lastException = e
+                apiKeyPool.markCooldown(keyEntry.id, 18_000L, e.userMessageFa)
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                triedKeysInRound += keyEntry.id
+                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
+                    modelIdx++
+                }
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
+                eventLogger.log(
+                    AiEventSeverity.WARN,
+                    "Timeout",
+                    "Timeout روی ${keyEntry.label} ← انتظار نمایی ${retryWaitMs / 1000.0}s و انتقال به کلید سالم",
+                    e,
+                    onLog
+                )
+                delay(retryWaitMs)
+            } catch (e: NetworkConnectivityException) {
+                lastException = e
+                circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                eventLogger.log(AiEventSeverity.ERROR, "Network", e.userMessageFa, e, onLog)
+                throw RecoverableAnalysisException(
+                    userMessage = "اتصال اینترنت موقتاً قطع شد — ادامه خودکار پس از بازیابی شبکه.",
+                    suggestedDelayMs = 8_000L,
+                    exceptionType = e.errorCode,
+                    cause = e
+                )
+            } catch (e: SocketTimeoutException) {
+                val timeoutEx = NetworkTimeoutException(cfg.requestTimeoutMs, e.localizedMessage ?: "Socket timeout", e)
+                lastException = timeoutEx
+                apiKeyPool.markCooldown(keyEntry.id, 18_000L, timeoutEx.userMessageFa)
+                circuitBreaker.recordFailure(timeoutEx) { line -> onLog(line) }
+                triedKeysInRound += keyEntry.id
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
+                eventLogger.log(AiEventSeverity.WARN, "Timeout", timeoutEx.userMessageFa, timeoutEx, onLog)
+                delay(retryWaitMs)
+            } catch (e: UnknownHostException) {
+                val netEx = NetworkConnectivityException(e.localizedMessage ?: "Unknown host", e)
+                lastException = netEx
+                circuitBreaker.recordFailure(netEx) { line -> onLog(line) }
+                eventLogger.log(AiEventSeverity.ERROR, "Network", netEx.userMessageFa, netEx, onLog)
                 throw RecoverableAnalysisException(
                     userMessage = "اتصال اینترنت موقتاً قطع شد — سیستم به محض برقراری ارتباط از صفحه متوقف‌شده ادامه می‌دهد.",
                     suggestedDelayMs = 8_000L,
-                    cause = e
+                    exceptionType = netEx.errorCode,
+                    cause = netEx
                 )
             } catch (e: IOException) {
-                lastException = e
-                apiKeyPool.markCooldown(keyEntry.id, 12_000L, e.localizedMessage ?: "Network I/O error")
+                val ioEx = NetworkConnectivityException(e.localizedMessage ?: "I/O error", e)
+                lastException = ioEx
+                apiKeyPool.markCooldown(keyEntry.id, 12_000L, ioEx.userMessageFa)
+                circuitBreaker.recordFailure(ioEx) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
-                onLog("نوسان شبکه در ${keyEntry.label}: ${e.localizedMessage ?: "IOException"} ← تلاش با کلید بعدی")
-                delay(600L)
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
+                eventLogger.log(AiEventSeverity.WARN, "NetworkIO", ioEx.userMessageFa, ioEx, onLog)
+                delay(retryWaitMs)
             } catch (e: Exception) {
                 lastException = e
+                val wrapped = UpstreamServerException(500, e.localizedMessage ?: "Unexpected error", e)
+                apiKeyPool.markCooldown(keyEntry.id, 10_000L, wrapped.userMessageFa)
+                circuitBreaker.recordFailure(wrapped) { line -> onLog(line) }
                 triedKeysInRound += keyEntry.id
-                onLog("خطای غیرمنتظره در ${keyEntry.label}: ${e.localizedMessage ?: "Error"}")
-                delay(400L)
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 10_000L)
+                eventLogger.log(AiEventSeverity.ERROR, "Engine", wrapped.userMessageFa, e, onLog)
+                delay(retryWaitMs)
             }
         }
 
+        val lastCode = (lastException as? HiradiaAiException)?.errorCode
         throw RecoverableAnalysisException(
             userMessage = lastException?.localizedMessage ?: "همه کلیدها موقتاً پاسخ ندادند؛ ادامه خودکار انجام می‌شود.",
             suggestedDelayMs = 10_000L,
+            exceptionType = lastCode,
             cause = lastException
         )
     }
@@ -399,13 +526,16 @@ class ScientificAiEngine(
                                         }
                                     }
 
+                                    val cb = circuitBreaker.snapshot.value
                                     onProgress(
                                         AnalysisProgressUpdate(
                                             stage = "در حال پردازش ${unit.label}",
                                             completedUnits = completedCounter.get(),
                                             totalUnits = units.size,
                                             currentModel = apiKeyPool.executionConfig.value.primaryModel,
-                                            currentPageLabel = unit.label
+                                            currentPageLabel = unit.label,
+                                            circuitState = cb.state,
+                                            circuitFailures = cb.consecutiveFailures
                                         )
                                     )
 
@@ -415,7 +545,9 @@ class ScientificAiEngine(
                                         rawBitmapsForFirebase = fbBitmaps,
                                         restSchema = AiSchemasAndParsers.restOutlineSchema(),
                                         firebaseSchema = AiSchemasAndParsers.outlineSchema,
+                                        requestLabel = unit.label,
                                         onLog = { msg ->
+                                            val curCb = circuitBreaker.snapshot.value
                                             onProgress(
                                                 AnalysisProgressUpdate(
                                                     stage = "پردازش ${unit.label}",
@@ -423,7 +555,9 @@ class ScientificAiEngine(
                                                     totalUnits = units.size,
                                                     currentModel = apiKeyPool.executionConfig.value.primaryModel,
                                                     currentPageLabel = unit.label,
-                                                    logMessage = msg
+                                                    logMessage = msg,
+                                                    circuitState = curCb.state,
+                                                    circuitFailures = curCb.consecutiveFailures
                                                 )
                                             )
                                         }
@@ -672,13 +806,11 @@ class ScientificAiEngine(
         }
 
         val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
-            executeViaKeyPool(onLog = {}) { apiKey, _, timeoutMs ->
+            executeViaKeyPool(requestLabel = "ImageGen", onLog = {}) { apiKey, keyId, _, timeoutMs ->
                 try {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000))
-                } catch (e: GeminiHttpException) {
-                    if (e.statusCode == 404) {
-                        restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000))
-                    } else throw e
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
+                } catch (e: ModelNotFoundException) {
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
                 }
             }
         } else {
@@ -711,13 +843,11 @@ class ScientificAiEngine(
             val opt = documentProcessor.optimizeImageForUploadBytes(originalPath, maxDim = 1024, maxBytes = 250_000)
                 ?: error("Original source image could not be loaded.")
             val inline = GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
-            executeViaKeyPool(onLog = {}) { apiKey, _, timeoutMs ->
+            executeViaKeyPool(requestLabel = "DiagramEnhance", onLog = {}) { apiKey, keyId, _, timeoutMs ->
                 try {
-                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000))
-                } catch (e: GeminiHttpException) {
-                    if (e.statusCode == 404) {
-                        restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000))
-                    } else throw e
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_PRIMARY_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
+                } catch (e: ModelNotFoundException) {
+                    restClient.generateImage(apiKey, GeminiModelCatalog.IMAGE_FALLBACK_MODEL, prompt, inline, timeoutMs = timeoutMs.coerceAtLeast(50_000), keyId = keyId)
                 }
             }
         } else {

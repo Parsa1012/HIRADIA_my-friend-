@@ -13,12 +13,6 @@ import java.io.OutputStreamWriter
 import java.net.HttpURLConnection
 import java.net.URL
 
-class GeminiHttpException(
-    val statusCode: Int,
-    val retryAfterMs: Long?,
-    override val message: String
-) : Exception(message)
-
 class GeminiRestClient {
 
     companion object {
@@ -55,6 +49,8 @@ class GeminiRestClient {
             executePost(
                 urlStr = "$BASE_URL/models/${modelName.trim()}:generateContent",
                 apiKey = apiKey,
+                keyId = "test",
+                modelName = modelName.trim(),
                 bodyJson = payload.toString(),
                 timeoutMs = 15_000
             )
@@ -69,7 +65,8 @@ class GeminiRestClient {
         images: List<InlineImage> = emptyList(),
         responseSchemaJson: JSONObject? = null,
         maxOutputTokens: Int = 8192,
-        timeoutMs: Int = 35_000
+        timeoutMs: Int = 35_000,
+        keyId: String = ""
     ): String = withContext(Dispatchers.IO) {
         val parts = JSONArray().apply {
             put(JSONObject().put("text", promptText))
@@ -102,6 +99,8 @@ class GeminiRestClient {
         val responseBody = executePost(
             urlStr = "$BASE_URL/models/$modelName:generateContent",
             apiKey = apiKey,
+            keyId = keyId,
+            modelName = modelName,
             bodyJson = payload.toString(),
             timeoutMs = timeoutMs
         )
@@ -113,7 +112,8 @@ class GeminiRestClient {
         modelName: String,
         promptText: String,
         referenceImage: InlineImage? = null,
-        timeoutMs: Int = 60_000
+        timeoutMs: Int = 60_000,
+        keyId: String = ""
     ): Bitmap = withContext(Dispatchers.IO) {
         val parts = JSONArray().apply {
             if (referenceImage != null) {
@@ -140,6 +140,8 @@ class GeminiRestClient {
         val responseBody = executePost(
             urlStr = "$BASE_URL/models/$modelName:generateContent",
             apiKey = apiKey,
+            keyId = keyId,
+            modelName = modelName,
             bodyJson = payload.toString(),
             timeoutMs = timeoutMs
         )
@@ -167,6 +169,8 @@ class GeminiRestClient {
     private fun executePost(
         urlStr: String,
         apiKey: String,
+        keyId: String,
+        modelName: String,
         bodyJson: String,
         timeoutMs: Int
     ): String {
@@ -189,18 +193,55 @@ class GeminiRestClient {
                 BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { r -> r.readText() }
             }.orEmpty()
             if (code !in 200..299) {
-                throw GeminiHttpException(code, parseRetryAfter(conn), parseApiError(body, code))
+                throw mapHttpError(code, parseRetryAfter(conn), parseApiError(body, code), keyId, modelName)
             }
             return body
+        } catch (e: java.net.SocketTimeoutException) {
+            throw NetworkTimeoutException(timeoutMs, e.localizedMessage ?: "Socket timeout", e)
+        } catch (e: java.net.UnknownHostException) {
+            throw NetworkConnectivityException(e.localizedMessage ?: "DNS/Internet unavailable", e)
+        } catch (e: java.io.IOException) {
+            throw NetworkConnectivityException(e.localizedMessage ?: "Network I/O error", e)
         } finally {
             conn.disconnect()
+        }
+    }
+
+    private fun mapHttpError(
+        code: Int,
+        retryAfterMs: Long?,
+        msg: String,
+        keyId: String,
+        modelName: String
+    ): HiradiaAiException {
+        val lower = msg.lowercase()
+        return when (code) {
+            429 -> {
+                if ("quota" in lower || "resource_exhausted" in lower || "exhausted" in lower) {
+                    QuotaExhaustedException(
+                        keyId = keyId,
+                        resetDelayMs = (retryAfterMs ?: 60_000L).coerceIn(20_000L, 120_000L),
+                        detail = msg
+                    )
+                } else {
+                    RateLimitException(
+                        keyId = keyId,
+                        retryAfterMs = (retryAfterMs ?: 35_000L).coerceIn(12_000L, 120_000L),
+                        detail = msg
+                    )
+                }
+            }
+            401, 403 -> KeyAuthenticationException(keyId, code, msg)
+            404 -> ModelNotFoundException(modelName, msg)
+            500, 502, 503, 504 -> UpstreamServerException(code, msg)
+            else -> UpstreamServerException(code, msg)
         }
     }
 
     private fun extractTextFromResponse(responseBody: String): String {
         val root = JSONObject(responseBody)
         val candidates = root.optJSONArray("candidates")
-            ?: throw GeminiHttpException(502, null, "Empty Gemini response candidates.")
+            ?: throw UpstreamServerException(502, "Empty Gemini response candidates.")
         val sb = StringBuilder()
         val first = candidates.optJSONObject(0)
         val parts = first?.optJSONObject("content")?.optJSONArray("parts")

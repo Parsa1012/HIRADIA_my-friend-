@@ -1,5 +1,13 @@
 package com.example
 
+import com.example.ai.AiCircuitBreaker
+import com.example.ai.AiEventLogger
+import com.example.ai.AiEventSeverity
+import com.example.ai.CircuitBreakerOpenException
+import com.example.ai.CircuitState
+import com.example.ai.ExponentialBackoffPolicy
+import com.example.ai.RateLimitException
+import com.example.ai.StaggeredRequestQueue
 import com.example.model.DeckLanguage
 import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
@@ -147,5 +155,110 @@ class ExampleUnitTest {
         assertEquals(2, reloaded.keys.value.size)
         assertEquals("gemini-2.5-flash", reloaded.executionConfig.value.primaryModel)
         assertEquals(KeySelectionMode.CONTROLLED_CONCURRENT, reloaded.executionConfig.value.keySelectionMode)
+    }
+
+    @Test
+    fun quotaTracking_pullsSaturatedKeyOutOfRotationAndRecoversAfterMinuteWindow() = runBlocking {
+        var nowMs = 500_000L
+        val pool = ApiKeyPoolManager(storage = InMemoryVaultStorage(), clockMs = { nowMs })
+        pool.addKeys("AIzaSyQuotaKeyOne123456\nAIzaSyQuotaKeyTwo654321", "QuotaTest")
+        pool.updateExecutionConfig { it.copy(perKeyRpmLimit = 3, keySelectionMode = KeySelectionMode.PRIORITY_QUEUE) }
+
+        val firstKeyId = pool.acquireKey()!!.id
+        assertEquals(firstKeyId, pool.acquireKey()!!.id)
+        val thirdPick = pool.acquireKey()!!
+        assertEquals(firstKeyId, thirdPick.id)
+        // After 3 requests in the same minute, key 1 must be marked QUOTA_EXHAUSTED and skipped
+        assertEquals(ApiKeyStatus.QUOTA_EXHAUSTED, thirdPick.status)
+        assertEquals(100, thirdPick.quotaUsagePercent(nowMs))
+
+        val rotatedPick = pool.acquireKey()!!
+        assertNotEquals(firstKeyId, rotatedPick.id)
+        assertEquals(1, pool.currentSummary(nowMs).quotaExhaustedCount)
+
+        // Advance past 60s window -> saturated key recovers automatically
+        nowMs += 61_000L
+        val recoveredFirst = pool.acquireKey()!!
+        assertEquals(firstKeyId, recoveredFirst.id)
+        assertEquals(0, pool.currentSummary(nowMs).quotaExhaustedCount)
+    }
+
+    @Test
+    fun circuitBreaker_tripsOnConsecutiveFailuresAndRecoversViaHalfOpen() = runBlocking {
+        var nowMs = 1_000L
+        val logger = AiEventLogger(clockMs = { nowMs })
+        val cb = AiCircuitBreaker(
+            failureThreshold = 3,
+            openDurationMs = 10_000L,
+            eventLogger = logger,
+            clockMs = { nowMs }
+        )
+
+        cb.beforeRequest()
+        assertEquals(CircuitState.CLOSED, cb.snapshot.value.state)
+
+        val err = RateLimitException("k1", 10_000L, "429")
+        cb.recordFailure(err)
+        cb.recordFailure(err)
+        assertEquals(CircuitState.CLOSED, cb.snapshot.value.state)
+
+        cb.recordFailure(err)
+        assertEquals(CircuitState.OPEN, cb.snapshot.value.state)
+
+        var threwOpen = false
+        try {
+            cb.beforeRequest()
+        } catch (_: CircuitBreakerOpenException) {
+            threwOpen = true
+        }
+        assertTrue(threwOpen)
+
+        // Advance clock past openDurationMs -> enters HALF_OPEN then closes on success
+        nowMs += 11_000L
+        cb.beforeRequest()
+        assertEquals(CircuitState.HALF_OPEN, cb.snapshot.value.state)
+
+        cb.recordSuccess()
+        assertEquals(CircuitState.CLOSED, cb.snapshot.value.state)
+        assertEquals(0, cb.snapshot.value.consecutiveFailures)
+        assertTrue(logger.events.value.any { it.severity == AiEventSeverity.CRITICAL && it.exceptionType == "HTTP_429_RATE_LIMIT" })
+    }
+
+    @Test
+    fun staggeredQueueAndExponentialBackoff_enforcePacingAndDelayGrowth() = runBlocking {
+        var nowMs = 10_000L
+        val sleeps = mutableListOf<Long>()
+        val queue = StaggeredRequestQueue(
+            clockMs = { nowMs },
+            sleepFn = { ms ->
+                sleeps += ms
+                nowMs += ms
+            }
+        )
+
+        val w1 = queue.awaitTurn(minSpacingMs = 800L, label = "req-1")
+        val w2 = queue.awaitTurn(minSpacingMs = 800L, label = "req-2")
+        val w3 = queue.awaitTurn(minSpacingMs = 800L, label = "req-3")
+
+        assertEquals(0L, w1)
+        assertEquals(800L, w2)
+        assertEquals(800L, w3)
+        assertEquals(listOf(800L, 800L), sleeps)
+
+        // Concurrent arrivals at identical timestamp get staggered 0ms, 800ms, 1600ms
+        val burstSleeps = mutableListOf<Long>()
+        val burstQueue = StaggeredRequestQueue(
+            clockMs = { 20_000L },
+            sleepFn = { ms -> burstSleeps += ms }
+        )
+        assertEquals(0L, burstQueue.awaitTurn(800L, "b1"))
+        assertEquals(800L, burstQueue.awaitTurn(800L, "b2"))
+        assertEquals(1_600L, burstQueue.awaitTurn(800L, "b3"))
+        assertEquals(listOf(800L, 1_600L), burstSleeps)
+
+        assertEquals(1_500L, ExponentialBackoffPolicy.computeDelayMs(1, baseDelayMs = 1_500L))
+        assertEquals(3_000L, ExponentialBackoffPolicy.computeDelayMs(2, baseDelayMs = 1_500L))
+        assertEquals(6_000L, ExponentialBackoffPolicy.computeDelayMs(3, baseDelayMs = 1_500L))
+        assertEquals(12_000L, ExponentialBackoffPolicy.computeDelayMs(4, baseDelayMs = 1_500L))
     }
 }

@@ -17,6 +17,9 @@ import androidx.core.content.ContextCompat
 import com.example.HiradiaApplication
 import com.example.MainActivity
 import com.example.R
+import com.example.ai.CircuitState
+import com.example.ai.ExponentialBackoffPolicy
+import com.example.ai.HiradiaAiException
 import com.example.ai.RecoverableAnalysisException
 import com.example.model.ScientificOutline
 import com.example.security.GeminiModelCatalog
@@ -53,8 +56,12 @@ data class AnalysisLiveStatus(
     val totalUnits: Int = 0,
     val activeKeysCount: Int = 0,
     val coolingKeysCount: Int = 0,
+    val exhaustedKeysCount: Int = 0,
+    val circuitState: CircuitState = CircuitState.CLOSED,
+    val circuitFailures: Int = 0,
     val retryCount: Int = 0,
     val lastError: String? = null,
+    val lastExceptionType: String? = null,
     val completedOutline: ScientificOutline? = null,
     val logs: List<String> = emptyList()
 ) {
@@ -72,14 +79,20 @@ class AnalysisCoordinator {
         _status.update(transform)
     }
 
-    fun appendLog(message: String, activeKeys: Int? = null, coolingKeys: Int? = null) {
+    fun appendLog(
+        message: String,
+        activeKeys: Int? = null,
+        coolingKeys: Int? = null,
+        exhaustedKeys: Int? = null
+    ) {
         val stamp = timeFmt.format(Date())
-        val line = "[$stamp] $message"
+        val line = if (message.startsWith("[")) message else "[$stamp] $message"
         _status.update { cur ->
             cur.copy(
                 activeKeysCount = activeKeys ?: cur.activeKeysCount,
                 coolingKeysCount = coolingKeys ?: cur.coolingKeysCount,
-                logs = (listOf(line) + cur.logs).take(18)
+                exhaustedKeysCount = exhaustedKeys ?: cur.exhaustedKeysCount,
+                logs = (listOf(line) + cur.logs).take(24)
             )
         }
     }
@@ -196,8 +209,12 @@ class AnalysisForegroundService : Service() {
                     totalUnits = totalDocsPages,
                     activeKeysCount = initSummary.readyCount,
                     coolingKeysCount = initSummary.cooldownCount,
+                    exhaustedKeysCount = initSummary.quotaExhaustedCount,
+                    circuitState = app.aiEngine.circuitBreaker.snapshot.value.state,
+                    circuitFailures = app.aiEngine.circuitBreaker.snapshot.value.consecutiveFailures,
                     retryCount = 0,
                     lastError = null,
+                    lastExceptionType = null,
                     completedOutline = initialProject.outline
                 )
             }
@@ -216,6 +233,7 @@ class AnalysisForegroundService : Service() {
                             checkpointStore = app.checkpointStore,
                             onProgress = { upd ->
                                 val sum = keyPool.currentSummary()
+                                val cb = app.aiEngine.circuitBreaker.snapshot.value
                                 val pct = if (upd.totalUnits > 0) ((upd.completedUnits * 100) / upd.totalUnits).coerceIn(0, 100) else 0
                                 coordinator.update { cur ->
                                     cur.copy(
@@ -227,15 +245,19 @@ class AnalysisForegroundService : Service() {
                                         completedUnits = upd.completedUnits,
                                         totalUnits = upd.totalUnits,
                                         activeKeysCount = sum.readyCount,
-                                        coolingKeysCount = sum.cooldownCount
+                                        coolingKeysCount = sum.cooldownCount,
+                                        exhaustedKeysCount = sum.quotaExhaustedCount,
+                                        circuitState = cb.state,
+                                        circuitFailures = cb.consecutiveFailures,
+                                        lastExceptionType = upd.exceptionType ?: cur.lastExceptionType
                                     )
                                 }
                                 if (!upd.logMessage.isNullOrBlank()) {
-                                    coordinator.appendLog(upd.logMessage, sum.readyCount, sum.cooldownCount)
+                                    coordinator.appendLog(upd.logMessage, sum.readyCount, sum.cooldownCount, sum.quotaExhaustedCount)
                                 }
                                 updateNotification(
                                     title = "هیرادیا • تحلیل علمی ($pct٪)",
-                                    content = "${upd.stage} (${upd.completedUnits}/${upd.totalUnits}) • کلید فعال: ${sum.readyCount}",
+                                    content = "${upd.stage} (${upd.completedUnits}/${upd.totalUnits}) • کلید سالم: ${sum.readyCount}",
                                     percent = pct,
                                     indeterminate = upd.totalUnits <= 0,
                                     ongoing = true
@@ -253,6 +275,7 @@ class AnalysisForegroundService : Service() {
                         val nextTitle = finalOutline.mainSubject.takeIf { it.isNotBlank() } ?: latest.title
                         repository.saveProject(latest.copy(title = nextTitle, outline = finalOutline))
                         val endSum = keyPool.currentSummary()
+                        val endCb = app.aiEngine.circuitBreaker.snapshot.value
                         coordinator.update {
                             it.copy(
                                 isRunning = false,
@@ -262,11 +285,15 @@ class AnalysisForegroundService : Service() {
                                 totalUnits = it.totalUnits.coerceAtLeast(1),
                                 activeKeysCount = endSum.readyCount,
                                 coolingKeysCount = endSum.cooldownCount,
+                                exhaustedKeysCount = endSum.quotaExhaustedCount,
+                                circuitState = endCb.state,
+                                circuitFailures = endCb.consecutiveFailures,
                                 lastError = null,
+                                lastExceptionType = null,
                                 completedOutline = finalOutline
                             )
                         }
-                        coordinator.appendLog("تحلیل کل فایل با موفقیت کامل و ذخیره شد.", endSum.readyCount, endSum.cooldownCount)
+                        coordinator.appendLog("تحلیل کل فایل با موفقیت کامل و ذخیره شد.", endSum.readyCount, endSum.cooldownCount, endSum.quotaExhaustedCount)
                         postFinalNotification(
                             title = "تحلیل علمی کامل شد (۱۰۰٪)",
                             content = "${nextTitle.take(36)} • ${finalOutline.sections.size} سرفصل استخراج شد."
@@ -278,10 +305,15 @@ class AnalysisForegroundService : Service() {
                         if (retryAttempt > MAX_AUTO_RESUME_ATTEMPTS) {
                             throw e
                         }
-                        val backoffExtra = (retryAttempt.coerceAtMost(4) * 3_000L)
-                        val waitMs = (e.suggestedDelayMs + backoffExtra).coerceIn(5_000L, 45_000L)
+                        val expBackoff = ExponentialBackoffPolicy.computeDelayMs(
+                            attempt = retryAttempt,
+                            baseDelayMs = 2_000L,
+                            maxDelayMs = 30_000L
+                        )
+                        val waitMs = maxOf(e.suggestedDelayMs, expBackoff).coerceIn(5_000L, 45_000L)
                         val waitSec = (waitMs / 1000L).toInt()
                         val sum = keyPool.currentSummary()
+                        val cb = app.aiEngine.circuitBreaker.snapshot.value
                         val st = coordinator.status.value
                         val resumeStage = "توقف موقت (تلاش خودکار $retryAttempt/$MAX_AUTO_RESUME_ATTEMPTS) • ادامه در ${waitSec}s"
                         coordinator.update {
@@ -291,11 +323,20 @@ class AnalysisForegroundService : Service() {
                                 retryCount = retryAttempt,
                                 stage = resumeStage,
                                 lastError = e.userMessage,
+                                lastExceptionType = e.exceptionType,
                                 activeKeysCount = sum.readyCount,
-                                coolingKeysCount = sum.cooldownCount
+                                coolingKeysCount = sum.cooldownCount,
+                                exhaustedKeysCount = sum.quotaExhaustedCount,
+                                circuitState = cb.state,
+                                circuitFailures = cb.consecutiveFailures
                             )
                         }
-                        coordinator.appendLog("${e.userMessage} — ادامه خودکار تا ${waitSec}s بدون نیاز به اقدام کاربر")
+                        coordinator.appendLog(
+                            "${e.userMessage} — ادامه خودکار تا ${waitSec}s با الگوی بازگشت نمایی",
+                            sum.readyCount,
+                            sum.cooldownCount,
+                            sum.quotaExhaustedCount
+                        )
                         updateNotification(
                             title = "انتظار برای ادامه خودکار (${st.progressPercent}٪)",
                             content = "ادامه از بخش ${st.completedUnits + 1}/${st.totalUnits.coerceAtLeast(1)} تا ${waitSec} ثانیه دیگر...",
@@ -312,30 +353,40 @@ class AnalysisForegroundService : Service() {
             } catch (e: Exception) {
                 Log.e(TAG, "Analysis failed in service", e)
                 val msg = e.localizedMessage ?: "خطا در تحلیل علمی فایل"
+                val exType = if (e is HiradiaAiException) e.errorCode else e::class.java.simpleName
                 val sum = keyPool.currentSummary()
+                val cb = app.aiEngine.circuitBreaker.snapshot.value
                 coordinator.update {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
                         stage = "متوقف شد (پیشرفت قبلی ذخیره شده است)",
                         lastError = msg,
+                        lastExceptionType = exType,
                         activeKeysCount = sum.readyCount,
-                        coolingKeysCount = sum.cooldownCount
+                        coolingKeysCount = sum.cooldownCount,
+                        exhaustedKeysCount = sum.quotaExhaustedCount,
+                        circuitState = cb.state,
+                        circuitFailures = cb.consecutiveFailures
                     )
                 }
-                coordinator.appendLog("توقف پردازش: $msg")
+                coordinator.appendLog("توقف پردازش [$exType]: $msg", sum.readyCount, sum.cooldownCount, sum.quotaExhaustedCount)
                 postFinalNotification(
                     title = "نیاز به بررسی در تحلیل هیرادیا",
                     content = msg
                 )
             } finally {
                 val endSum = keyPool.currentSummary()
+                val endCb = app.aiEngine.circuitBreaker.snapshot.value
                 coordinator.update {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
                         activeKeysCount = endSum.readyCount,
-                        coolingKeysCount = endSum.cooldownCount
+                        coolingKeysCount = endSum.cooldownCount,
+                        exhaustedKeysCount = endSum.quotaExhaustedCount,
+                        circuitState = endCb.state,
+                        circuitFailures = endCb.consecutiveFailures
                     )
                 }
                 if (completedSuccessfully) {

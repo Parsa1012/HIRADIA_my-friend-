@@ -62,6 +62,7 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
+import com.example.ai.CircuitState
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
 import com.example.security.ApiKeyEntry
@@ -107,6 +108,7 @@ fun ApiKeyPoolSection(
 
     val readyCount = apiKeys.count { it.isAvailableAt(nowMs) }
     val cooldownCount = apiKeys.count { it.isEnabled && it.cooldownUntilMs > nowMs }
+    val exhaustedCount = apiKeys.count { it.isEnabled && it.isQuotaSaturated(nowMs) }
 
     Surface(
         shape = RoundedCornerShape(18.dp),
@@ -151,6 +153,12 @@ fun ApiKeyPoolSection(
                 if (cooldownCount > 0) {
                     StatusPill(
                         text = if (isFa) "محدودیت/خنک‌سازی: $cooldownCount" else "Cooldown: $cooldownCount",
+                        warning = true
+                    )
+                }
+                if (exhaustedCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "سهمیه پرشده: $exhaustedCount" else "Quota Full: $exhaustedCount",
                         warning = true
                     )
                 }
@@ -315,10 +323,14 @@ private fun ApiKeyItemCard(
     onDelete: () -> Unit
 ) {
     val cooldownSec = entry.remainingCooldownSec(nowMs)
+    val quotaUsed = entry.effectiveWindowRequests(nowMs)
+    val quotaLimit = entry.minuteQuotaLimit.coerceAtLeast(1)
+    val quotaPct = entry.quotaUsagePercent(nowMs)
     val effectiveStatus = when {
         !entry.isEnabled -> ApiKeyStatus.READY
         entry.status == ApiKeyStatus.TESTING -> ApiKeyStatus.TESTING
         entry.status == ApiKeyStatus.INVALID -> ApiKeyStatus.INVALID
+        entry.isQuotaSaturated(nowMs) -> ApiKeyStatus.QUOTA_EXHAUSTED
         cooldownSec > 0 -> ApiKeyStatus.COOLDOWN
         else -> entry.status
     }
@@ -376,9 +388,10 @@ private fun ApiKeyItemCard(
                     !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
                     effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
                     effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "خطا / نامعتبر" else "Invalid") to ScientificError
+                    effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "سهمیه پرشد — خروج موقت (${cooldownSec}s)" else "Quota Full (${cooldownSec}s)") to ScientificWarning
                     effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "محدودیت / Timeout (${cooldownSec}s)" else "Cooldown ${cooldownSec}s") to ScientificWarning
                     effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش" else "Processing") to ScientificSuccess
-                    else -> (if (isFa) "فعال و آماده (${entry.successCount} موفق)" else "Ready (${entry.successCount} ok)") to ScientificSuccess
+                    else -> (if (isFa) "سالم و آماده (${entry.successCount} موفق)" else "Healthy (${entry.successCount} ok)") to ScientificSuccess
                 }
 
                 Text(
@@ -408,6 +421,33 @@ private fun ApiKeyItemCard(
                     IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete key", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     }
+                }
+            }
+
+            if (entry.isEnabled && effectiveStatus != ApiKeyStatus.INVALID) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = if (isFa) "مصرف سهمیه لحظه‌ای: $quotaUsed از $quotaLimit در دقیقه" else "Minute quota: $quotaUsed / $quotaLimit RPM",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (quotaPct >= 80) ScientificWarning else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (entry.errorCount > 0) {
+                            Text(
+                                text = if (isFa) "خطاها: ${entry.errorCount}" else "Errors: ${entry.errorCount}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ScientificWarning
+                            )
+                        }
+                    }
+                    LinearProgressIndicator(
+                        progress = { (quotaPct / 100f).coerceIn(0f, 1f) },
+                        color = if (quotaPct >= 85) ScientificWarning else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
 
@@ -482,15 +522,26 @@ fun LiveAnalysisStatusCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 StatusPill(
-                    text = if (isFa) "فعال: ${status.activeKeysCount}" else "Active: ${status.activeKeysCount}",
+                    text = if (isFa) "سالم: ${status.activeKeysCount}" else "Healthy: ${status.activeKeysCount}",
                     highlight = status.activeKeysCount > 0
                 )
                 if (status.coolingKeysCount > 0) {
                     StatusPill(
-                        text = if (isFa) "محدودیت: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
+                        text = if (isFa) "خنک‌سازی: ${status.coolingKeysCount}" else "Cooldown: ${status.coolingKeysCount}",
                         warning = true
                     )
                 }
+                if (status.exhaustedKeysCount > 0) {
+                    StatusPill(
+                        text = if (isFa) "سهمیه پر: ${status.exhaustedKeysCount}" else "Quota Full: ${status.exhaustedKeysCount}",
+                        warning = true
+                    )
+                }
+                StatusPill(
+                    text = if (isFa) "مدار: ${status.circuitState.titleFa}" else "Circuit: ${status.circuitState.titleEn}",
+                    highlight = status.circuitState == CircuitState.CLOSED,
+                    warning = status.circuitState != CircuitState.CLOSED
+                )
                 if (status.totalUnits > 0) {
                     StatusPill(
                         text = "${status.completedUnits}/${status.totalUnits} (${status.progressPercent}%)",
@@ -498,9 +549,15 @@ fun LiveAnalysisStatusCard(
                     )
                 }
                 StatusPill(text = status.currentModel)
+                if (!status.lastExceptionType.isNullOrBlank()) {
+                    StatusPill(
+                        text = status.lastExceptionType,
+                        warning = true
+                    )
+                }
                 if (status.retryCount > 0) {
                     StatusPill(
-                        text = if (isFa) "ازسرگیری خودکار #${status.retryCount}" else "Auto-resume #${status.retryCount}",
+                        text = if (isFa) "بازگشت نمایی #${status.retryCount}" else "Backoff #${status.retryCount}",
                         warning = true
                     )
                 }
