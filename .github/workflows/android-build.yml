@@ -37,7 +37,7 @@ jobs:
             keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Installable APK (v1.0.3)
+      - name: Build Installable APK (v1.0.4)
         run: ./gradlew :app:assembleDebug --no-daemon
 
       - name: Align, Sign (v1+v2+v3) & Verify APK Integrity
@@ -55,13 +55,13 @@ jobs:
             --v1-signing-enabled true \
             --v2-signing-enabled true \
             --v3-signing-enabled true \
-            --out "HIRADIA-v1.0.3.apk" \
+            --out "HIRADIA-v1.0.4.apk" \
             "app-aligned.apk"
-          rm -f "app-aligned.apk" "HIRADIA-v1.0.3.apk.idsig"
-          "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "HIRADIA-v1.0.3.apk"
-          "$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "HIRADIA-v1.0.3.apk" | tail -n 5
-          "$BUILD_TOOLS/aapt2" dump badging "HIRADIA-v1.0.3.apk" | head -n 12
-          sha256sum "HIRADIA-v1.0.3.apk" > "HIRADIA-v1.0.3.apk.sha256"
+          rm -f "app-aligned.apk" "HIRADIA-v1.0.4.apk.idsig"
+          "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "HIRADIA-v1.0.4.apk"
+          "$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "HIRADIA-v1.0.4.apk" | tail -n 5
+          "$BUILD_TOOLS/aapt2" dump badging "HIRADIA-v1.0.4.apk" | head -n 12
+          sha256sum "HIRADIA-v1.0.4.apk" > "HIRADIA-v1.0.4.apk.sha256"
 
       - name: Run JVM Unit Tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
@@ -69,13 +69,13 @@ jobs:
       - name: Upload Direct Unzipped APK Artifact
         uses: actions/upload-artifact@v7
         with:
-          path: HIRADIA-v1.0.3.apk
+          path: HIRADIA-v1.0.4.apk
           archive: false
 
-      - name: Publish GitHub Release v1.0.3
+      - name: Publish GitHub Release v1.0.4
         if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release view "v1.0.3" >/dev/null 2>&1 || gh release create "v1.0.3" --target "${{ github.sha }}" --title "HIRADIA v1.0.3" --notes-file RELEASE_NOTES.md
-          gh release upload "v1.0.3" "HIRADIA-v1.0.3.apk" "HIRADIA-v1.0.3.apk.sha256" --clobber
+          gh release view "v1.0.4" >/dev/null 2>&1 || gh release create "v1.0.4" --target "${{ github.sha }}" --title "HIRADIA v1.0.4" --notes-file RELEASE_NOTES.md
+          gh release upload "v1.0.4" "HIRADIA-v1.0.4.apk" "HIRADIA-v1.0.4.apk.sha256" --clobber
