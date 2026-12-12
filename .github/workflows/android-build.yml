@@ -40,13 +40,28 @@ jobs:
       - name: Build Installable APK (v1.0.3)
         run: ./gradlew :app:assembleDebug --no-daemon
 
-      - name: Verify APK signature & package integrity
+      - name: Align, Sign (v1+v2+v3) & Verify APK Integrity
         run: |
           APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_SRC"
           BUILD_TOOLS=$(ls -d "$ANDROID_SDK_ROOT"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS/apksigner" verify --verbose "$APK_SRC"
-          cp "$APK_SRC" "HIRADIA-v1.0.3.apk"
+          "$BUILD_TOOLS/zipalign" -P 16 -f 4 "$APK_SRC" "app-aligned.apk"
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias androiddebugkey \
+            --key-pass pass:android \
+            --min-sdk-version 24 \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "HIRADIA-v1.0.3.apk" \
+            "app-aligned.apk"
+          rm -f "app-aligned.apk" "HIRADIA-v1.0.3.apk.idsig"
+          "$BUILD_TOOLS/apksigner" verify --verbose --min-sdk-version 21 "HIRADIA-v1.0.3.apk"
+          "$BUILD_TOOLS/zipalign" -c -P 16 -v 4 "HIRADIA-v1.0.3.apk" | tail -n 5
+          "$BUILD_TOOLS/aapt2" dump badging "HIRADIA-v1.0.3.apk" | head -n 12
+          sha256sum "HIRADIA-v1.0.3.apk" > "HIRADIA-v1.0.3.apk.sha256"
 
       - name: Run JVM Unit Tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
@@ -63,4 +78,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release view "v1.0.3" >/dev/null 2>&1 || gh release create "v1.0.3" --target "${{ github.sha }}" --title "HIRADIA v1.0.3" --notes-file RELEASE_NOTES.md
-          gh release upload "v1.0.3" "HIRADIA-v1.0.3.apk" --clobber
+          gh release upload "v1.0.3" "HIRADIA-v1.0.3.apk" "HIRADIA-v1.0.3.apk.sha256" --clobber
