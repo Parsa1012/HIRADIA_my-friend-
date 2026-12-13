@@ -123,6 +123,7 @@ class GeminiRestClient {
         timeoutMs: Int = 60_000,
         keyId: String = ""
     ): Bitmap = withContext(Dispatchers.IO) {
+        val framedPrompt = "Generate a visual image file (do not reply with text only). $promptText"
         val parts = JSONArray().apply {
             if (referenceImage != null) {
                 put(
@@ -134,42 +135,69 @@ class GeminiRestClient {
                     )
                 )
             }
-            put(JSONObject().put("text", promptText))
+            put(JSONObject().put("text", framedPrompt))
         }
 
-        val payload = JSONObject().apply {
-            put(
-                "contents",
-                JSONArray().put(
-                    JSONObject()
-                        .put("role", "user")
-                        .put("parts", parts)
+        fun buildPayload(includeTextModality: Boolean): String {
+            val modalities = JSONArray().apply {
+                put("IMAGE")
+                if (includeTextModality) put("TEXT")
+            }
+            return JSONObject().apply {
+                put(
+                    "contents",
+                    JSONArray().put(
+                        JSONObject()
+                            .put("role", "user")
+                            .put("parts", parts)
+                    )
                 )
-            )
-            put(
-                "generationConfig",
-                JSONObject().put(
-                    "responseModalities",
-                    JSONArray().put("TEXT").put("IMAGE")
+                put(
+                    "generationConfig",
+                    JSONObject().put("responseModalities", modalities)
                 )
-            )
+            }.toString()
         }
 
-        val responseBody = executePost(
-            urlStr = "$BASE_URL/models/$modelName:generateContent",
-            apiKey = apiKey,
-            keyId = keyId,
-            modelName = modelName,
-            bodyJson = payload.toString(),
-            timeoutMs = timeoutMs
-        )
+        val responseBody = try {
+            executePost(
+                urlStr = "$BASE_URL/models/$modelName:generateContent",
+                apiKey = apiKey,
+                keyId = keyId,
+                modelName = modelName,
+                bodyJson = buildPayload(includeTextModality = false),
+                timeoutMs = timeoutMs
+            )
+        } catch (e: InvalidRequestException) {
+            val msg = e.userMessageFa.lowercase()
+            if ("modalit" in msg || "text" in msg || "image" in msg) {
+                executePost(
+                    urlStr = "$BASE_URL/models/$modelName:generateContent",
+                    apiKey = apiKey,
+                    keyId = keyId,
+                    modelName = modelName,
+                    bodyJson = buildPayload(includeTextModality = true),
+                    timeoutMs = timeoutMs
+                )
+            } else {
+                throw e
+            }
+        }
 
         val root = JSONObject(responseBody)
-        val candidates = root.optJSONArray("candidates") ?: error("No candidates returned by image model.")
+        val blockReason = root.optJSONObject("promptFeedback")?.optString("blockReason").orEmpty()
+        val candidates = root.optJSONArray("candidates")
+            ?: throw ImageGenerationException(
+                modelName = modelName,
+                detail = if (blockReason.isNotBlank()) "Prompt blocked ($blockReason)" else "No candidates returned by image model."
+            )
+
+        val fallbackText = StringBuilder()
+        var finishReason = ""
         for (c in 0 until candidates.length()) {
-            val contentParts = candidates.optJSONObject(c)
-                ?.optJSONObject("content")
-                ?.optJSONArray("parts") ?: continue
+            val cand = candidates.optJSONObject(c) ?: continue
+            if (finishReason.isBlank()) finishReason = cand.optString("finishReason")
+            val contentParts = cand.optJSONObject("content")?.optJSONArray("parts") ?: continue
             for (p in 0 until contentParts.length()) {
                 val part = contentParts.optJSONObject(p) ?: continue
                 val inlineData = part.optJSONObject("inlineData") ?: part.optJSONObject("inline_data")
@@ -179,9 +207,22 @@ class GeminiRestClient {
                     val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
                     if (bmp != null) return@withContext bmp
                 }
+                val textPart = part.optString("text")
+                if (textPart.isNotBlank() && fallbackText.length < 120) {
+                    fallbackText.append(textPart).append(' ')
+                }
             }
         }
-        error("Gemini image response did not include image bytes.")
+
+        val reason = buildString {
+            if (finishReason.isNotBlank()) append("finishReason=$finishReason")
+            if (fallbackText.isNotBlank()) {
+                if (isNotEmpty()) append(" • ")
+                append(fallbackText.toString().trim())
+            }
+            if (isEmpty()) append("Response did not include image bytes.")
+        }
+        throw ImageGenerationException(modelName = modelName, detail = reason)
     }
 
     private fun executePost(

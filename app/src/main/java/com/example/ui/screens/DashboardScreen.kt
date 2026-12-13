@@ -28,7 +28,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudUpload
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -68,6 +67,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.BuildConfig
 import com.example.R
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
@@ -166,15 +166,20 @@ fun DashboardScreen(
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.AutoStories,
+                                        Image(
+                                            painter = painterResource(id = R.drawable.ic_hiradia_logo),
                                             contentDescription = strings.appName,
-                                            tint = AntiqueGold,
-                                            modifier = Modifier.size(16.dp)
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .size(22.dp)
+                                                .clip(RoundedCornerShape(6.dp))
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
+                                        val verFa = BuildConfig.VERSION_NAME.map { ch ->
+                                            if (ch in '0'..'9') ('۰' + (ch - '0')) else ch
+                                        }.joinToString("")
                                         Text(
-                                            text = if (isFa) "هیرادیا • نسخه ۱.۰.۷" else "HIRADIA • v1.0.7",
+                                            text = if (isFa) "هیرادیا • نسخه $verFa" else "HIRADIA • v${BuildConfig.VERSION_NAME}",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = AntiqueGold,
                                             fontWeight = FontWeight.Bold

@@ -21,9 +21,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
@@ -57,10 +57,8 @@ import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
 import com.example.processing.DocumentProcessor
 import com.example.ui.theme.ScientificError
-import com.example.ui.theme.ScientificErrorBg
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
-import com.example.ui.theme.ScientificWarningBg
 
 @Composable
 fun QualityAndExportScreen(
@@ -131,7 +129,7 @@ fun QualityAndExportScreen(
                                     modifier = Modifier.size(54.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Icon(Icons.Rounded.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        Icon(Icons.AutoMirrored.Rounded.FactCheck, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
                                     }
                                 }
                             }
@@ -192,15 +190,15 @@ fun QualityAndExportScreen(
                 }
 
                 items(qc.issues, key = { it.id }) { issue ->
-                    val bg = when (issue.severity) {
-                        IssueSeverity.CRITICAL -> ScientificErrorBg
-                        IssueSeverity.WARNING -> ScientificWarningBg
-                        IssueSeverity.SUGGESTION -> MaterialTheme.colorScheme.surfaceContainerLow
-                    }
                     val accent = when (issue.severity) {
-                        IssueSeverity.CRITICAL -> ScientificError
+                        IssueSeverity.CRITICAL -> MaterialTheme.colorScheme.error
                         IssueSeverity.WARNING -> ScientificWarning
                         IssueSeverity.SUGGESTION -> MaterialTheme.colorScheme.primary
+                    }
+                    val bg = when (issue.severity) {
+                        IssueSeverity.CRITICAL -> MaterialTheme.colorScheme.error.copy(alpha = 0.12f)
+                        IssueSeverity.WARNING -> ScientificWarning.copy(alpha = 0.14f)
+                        IssueSeverity.SUGGESTION -> MaterialTheme.colorScheme.surfaceContainerLow
                     }
                     Surface(
                         color = bg,

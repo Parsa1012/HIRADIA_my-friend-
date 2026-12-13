@@ -64,11 +64,8 @@ import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import com.example.ui.state.TaskUiState
 import com.example.ui.theme.AntiqueGold
-import com.example.ui.theme.ScientificError
-import com.example.ui.theme.ScientificErrorBg
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
-import com.example.ui.theme.ScientificWarningBg
 import java.io.File
 
 @Composable
@@ -155,25 +152,33 @@ fun TaskStatusBanner(
             }
             is TaskUiState.Error -> {
                 Surface(
-                    color = ScientificErrorBg,
+                    color = MaterialTheme.colorScheme.errorContainer,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, ScientificError.copy(alpha = 0.45f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
                     ) {
-                        Icon(Icons.Rounded.ErrorOutline, contentDescription = null, tint = ScientificError)
+                        Icon(
+                            Icons.Rounded.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onErrorContainer
+                        )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = taskState.message,
                             style = MaterialTheme.typography.bodyMedium,
-                            color = ScientificError,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.weight(1f)
                         )
                         IconButton(onClick = onDismiss) {
-                            Icon(Icons.Rounded.Close, contentDescription = strings.closeLabel, tint = ScientificError)
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = strings.closeLabel,
+                                tint = MaterialTheme.colorScheme.onErrorContainer
+                            )
                         }
                     }
                 }
@@ -249,6 +254,16 @@ fun SlideCanvasPreview(
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            if (slide.bodyParagraph.isNotBlank()) {
+                                Text(
+                                    text = slide.bodyParagraph,
+                                    color = textColor.copy(alpha = 0.88f),
+                                    fontSize = 9.2.sp,
+                                    lineHeight = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             Box(modifier = Modifier.width(64.dp).height(2.dp).background(accentColor))
                         }
                         Spacer(modifier = Modifier.weight(0.4f))
@@ -277,15 +292,15 @@ fun SlideCanvasPreview(
                             Box(modifier = Modifier.fillMaxWidth().height(1.8.dp).background(accentColor.copy(alpha = 0.7f)))
                         }
 
-                        val activeImg = slide.imagePath ?: slide.originalImagePath
-                        val hasImage = !activeImg.isNullOrBlank() && File(activeImg).exists()
+                        val activeImg = slide.imagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            ?: slide.originalImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
 
                         Row(
-                            modifier = Modifier.weight(1f).padding(vertical = 6.dp),
+                            modifier = Modifier.weight(1f).padding(vertical = 6.dp).clipToBounds(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Column(
-                                modifier = Modifier.weight(if (hasImage) 0.57f else 1f),
+                                modifier = Modifier.weight(if (activeImg != null) 0.57f else 1f),
                                 verticalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
                                 if (slide.bodyParagraph.isNotBlank()) {
@@ -383,7 +398,7 @@ fun SlideCanvasPreview(
                                 }
                             }
 
-                            if (hasImage && activeImg != null) {
+                            if (activeImg != null) {
                                 Column(
                                     modifier = Modifier.weight(0.43f),
                                     horizontalAlignment = Alignment.CenterHorizontally
@@ -583,7 +598,7 @@ fun BeforeAfterImageDialog(
 
                 if (isAiGenerated) {
                     Surface(
-                        color = ScientificWarningBg,
+                        color = ScientificWarning.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {

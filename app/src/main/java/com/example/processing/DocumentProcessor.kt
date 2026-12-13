@@ -31,7 +31,7 @@ class DocumentProcessor(private val context: Context) {
     companion object {
         const val MAX_FILE_SIZE_BYTES = 25L * 1024L * 1024L
         const val MAX_PDF_RENDER_PAGES = 70
-        private const val TARGET_RENDER_WIDTH_PX = 1440
+        private const val TARGET_RENDER_WIDTH_PX = 1152
         private const val MAX_EMBEDDED_IMAGES = 30
     }
 
@@ -131,7 +131,7 @@ class DocumentProcessor(private val context: Context) {
                         renderer.openPage(pageIndex).use { page ->
                             val scale = TARGET_RENDER_WIDTH_PX.toFloat() / max(1, page.width).toFloat()
                             val targetW = TARGET_RENDER_WIDTH_PX
-                            val targetH = max(1, (page.height * scale).toInt()).coerceAtMost(2400)
+                            val targetH = max(1, (page.height * scale).toInt()).coerceAtMost(1920)
                             val bitmap = Bitmap.createBitmap(targetW, targetH, Bitmap.Config.ARGB_8888)
                             try {
                                 val canvas = Canvas(bitmap)

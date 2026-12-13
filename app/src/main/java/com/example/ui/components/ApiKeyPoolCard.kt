@@ -73,10 +73,8 @@ import com.example.security.ApiKeyEntry
 import com.example.security.ApiKeyStatus
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.theme.ScientificError
-import com.example.ui.theme.ScientificErrorBg
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
-import com.example.ui.theme.ScientificWarningBg
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -233,7 +231,7 @@ fun ApiKeyPoolSection(
 
             if (apiKeys.isEmpty()) {
                 Surface(
-                    color = ScientificWarningBg,
+                    color = ScientificWarning.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -402,12 +400,6 @@ private fun ApiKeyItemCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move priority up", modifier = Modifier.size(18.dp))
-                }
-                IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move priority down", modifier = Modifier.size(18.dp))
-                }
                 Switch(checked = entry.isEnabled, onCheckedChange = onToggle)
             }
 
@@ -435,22 +427,34 @@ private fun ApiKeyItemCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
 
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (effectiveStatus == ApiKeyStatus.TESTING) {
-                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp)
-                    } else {
-                        OutlinedButton(
-                            onClick = onTest,
-                            modifier = Modifier.heightIn(min = 38.dp)
-                        ) {
-                            Text(testButtonLabel, style = MaterialTheme.typography.labelMedium)
-                        }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                if (effectiveStatus == ApiKeyStatus.TESTING) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                } else {
+                    OutlinedButton(
+                        onClick = onTest,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(testButtonLabel, style = MaterialTheme.typography.labelMedium)
                     }
-                    IconButton(onClick = onEdit, modifier = Modifier.size(40.dp)) {
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onMoveUp, enabled = canMoveUp, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move priority up", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onMoveDown, enabled = canMoveDown, modifier = Modifier.size(48.dp)) {
+                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move priority down", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(onClick = onEdit, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.Edit, contentDescription = "Edit key", modifier = Modifier.size(18.dp))
                     }
-                    IconButton(onClick = onDelete, modifier = Modifier.size(40.dp)) {
+                    IconButton(onClick = onDelete, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Rounded.DeleteOutline, contentDescription = "Delete key", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                     }
                 }
@@ -542,7 +546,7 @@ fun LiveAnalysisStatusCard(
                 }
                 FilledTonalButton(
                     onClick = onManageKeysClick,
-                    modifier = Modifier.heightIn(min = 38.dp).testTag("manage_api_keys_shortcut")
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("manage_api_keys_shortcut")
                 ) {
                     Icon(Icons.Rounded.Key, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
@@ -673,7 +677,7 @@ fun LiveAnalysisStatusCard(
 
             if (!status.lastError.isNullOrBlank()) {
                 Surface(
-                    color = if (status.isPausedRetrying) ScientificWarningBg else ScientificErrorBg,
+                    color = if (status.isPausedRetrying) ScientificWarning.copy(alpha = 0.14f) else MaterialTheme.colorScheme.errorContainer,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
@@ -681,14 +685,14 @@ fun LiveAnalysisStatusCard(
                         Icon(
                             imageVector = if (status.isPausedRetrying) Icons.Rounded.Autorenew else Icons.Rounded.ErrorOutline,
                             contentDescription = null,
-                            tint = if (status.isPausedRetrying) ScientificWarning else ScientificError,
+                            tint = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = status.lastError,
                             style = MaterialTheme.typography.bodySmall,
-                            color = if (status.isPausedRetrying) ScientificWarning else ScientificError
+                            color = if (status.isPausedRetrying) ScientificWarning else MaterialTheme.colorScheme.onErrorContainer
                         )
                     }
                 }
@@ -734,7 +738,7 @@ private fun StatusPill(
     warning: Boolean = false
 ) {
     val bg = when {
-        warning -> ScientificWarningBg
+        warning -> ScientificWarning.copy(alpha = 0.14f)
         highlight -> ScientificSuccess.copy(alpha = 0.14f)
         else -> MaterialTheme.colorScheme.surfaceVariant
     }

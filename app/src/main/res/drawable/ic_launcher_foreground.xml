@@ -3,6 +3,6 @@
     <item
         android:width="66dp"
         android:height="66dp"
-        android:drawable="@drawable/ic_hiradia_foreground_1796927088826"
+        android:drawable="@drawable/ic_hiradia_logo"
         android:gravity="center" />
 </layer-list>

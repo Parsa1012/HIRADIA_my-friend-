@@ -15,6 +15,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -24,27 +25,32 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.automirrored.rounded.HelpOutline
-import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
-import androidx.compose.material.icons.rounded.FactCheck
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pause
@@ -73,8 +79,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -185,12 +193,20 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
         }
     }
 
+    val navigateTo: (String) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(HiradiaRoutes.DASHBOARD) { saveState = true }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
     val openDocsLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenMultipleDocuments()
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.importFiles(uris) {
-                navController.navigate(HiradiaRoutes.ANALYZE) { launchSingleTop = true }
+                navigateTo(HiradiaRoutes.ANALYZE)
             }
         }
     }
@@ -242,21 +258,13 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
             NavDestination(HiradiaRoutes.DASHBOARD, Icons.Rounded.Home) { it.navDashboard },
             NavDestination(HiradiaRoutes.ANALYZE, Icons.Rounded.Description) { it.navAnalyze },
             NavDestination(HiradiaRoutes.STUDIO, Icons.Rounded.Slideshow) { it.navStudio },
-            NavDestination(HiradiaRoutes.EXPORT, Icons.Rounded.FactCheck) { it.navExport },
+            NavDestination(HiradiaRoutes.EXPORT, Icons.AutoMirrored.Rounded.FactCheck) { it.navExport },
             NavDestination(HiradiaRoutes.SETTINGS, Icons.Rounded.Settings) { it.navSettings }
         )
     }
 
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: HiradiaRoutes.DASHBOARD
-
-    val navigateTo: (String) -> Unit = { route ->
-        navController.navigate(route) {
-            popUpTo(HiradiaRoutes.DASHBOARD) { saveState = true }
-            launchSingleTop = true
-            restoreState = true
-        }
-    }
 
     BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
         val useRail = maxWidth >= 640.dp
@@ -265,7 +273,16 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
             contentWindowInsets = WindowInsets.safeDrawing,
             containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.surface)
+                        .windowInsetsPadding(
+                            WindowInsets.statusBars
+                                .union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal)
+                        )
+                ) {
                     HiradiaEditorialTopBar(
                         currentRoute = currentRoute,
                         uiLanguage = uiLanguage,
@@ -311,9 +328,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                 if (useRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .windowInsetsPadding(WindowInsets.navigationBars)
+                        modifier = Modifier.fillMaxHeight()
                     ) {
                         Spacer(modifier = Modifier.weight(0.1f))
                         navItems.forEach { item ->
@@ -494,21 +509,24 @@ private fun HiradiaEditorialTopBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
+            .padding(horizontal = 12.dp, vertical = 4.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
             Surface(
                 shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.primary,
-                border = BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.65f))
+                color = MaterialTheme.colorScheme.surface,
+                border = BorderStroke(1.2.dp, AntiqueGold.copy(alpha = 0.75f))
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.AutoStories,
+                Image(
+                    painter = painterResource(id = R.drawable.ic_hiradia_logo),
                     contentDescription = strings.appName,
-                    tint = AntiqueGold,
-                    modifier = Modifier.padding(8.dp).size(20.dp)
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .testTag("topbar_brand_logo")
                 )
             }
             Spacer(modifier = Modifier.width(10.dp))
@@ -520,8 +538,11 @@ private fun HiradiaEditorialTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                val verFa = BuildConfig.VERSION_NAME.map { ch ->
+                    if (ch in '0'..'9') ('۰' + (ch - '0')) else ch
+                }.joinToString("")
                 Text(
-                    text = if (isFa) "کارگاه علمی و طراحی اسلاید • نسخه ۱.۰.۷" else "Academic Atelier • v1.0.7",
+                    text = if (isFa) "کارگاه علمی و طراحی اسلاید • نسخه $verFa" else "Academic Atelier • v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
@@ -530,26 +551,32 @@ private fun HiradiaEditorialTopBar(
             }
         }
 
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Surface(
-                shape = RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
+                    .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
+                    .clip(RoundedCornerShape(20.dp))
                     .clickable(onClick = onToggleLanguage)
                     .testTag("topbar_language_pill")
             ) {
-                Text(
-                    text = if (isFa) "EN" else "FA",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                )
+                Surface(
+                    shape = RoundedCornerShape(20.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
+                ) {
+                    Text(
+                        text = if (isFa) "EN" else "FA",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                    )
+                }
             }
             IconButton(
                 onClick = onToggleDarkMode,
-                modifier = Modifier.size(44.dp).testTag("topbar_theme_toggle")
+                modifier = Modifier.size(48.dp).testTag("topbar_theme_toggle")
             ) {
                 Icon(
                     imageVector = if (darkMode) Icons.Rounded.LightMode else Icons.Rounded.DarkMode,
@@ -560,7 +587,7 @@ private fun HiradiaEditorialTopBar(
             }
             IconButton(
                 onClick = onOpenHelp,
-                modifier = Modifier.size(44.dp).testTag("topbar_help_button")
+                modifier = Modifier.size(48.dp).testTag("topbar_help_button")
             ) {
                 Icon(
                     imageVector = Icons.AutoMirrored.Rounded.HelpOutline,
@@ -595,7 +622,7 @@ private fun AcademicPipelineStepper(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 14.dp, vertical = 6.dp),
+            .padding(horizontal = 12.dp, vertical = 2.dp),
         horizontalArrangement = Arrangement.spacedBy(6.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
@@ -611,36 +638,43 @@ private fun AcademicPipelineStepper(
                 completed -> ScientificSuccess
                 else -> MaterialTheme.colorScheme.onSurfaceVariant
             }
-            Surface(
-                shape = RoundedCornerShape(14.dp),
-                color = bg,
-                border = if (active) BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.65f)) else null,
+            Box(
+                contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .weight(1f)
+                    .defaultMinSize(minHeight = 48.dp)
+                    .clip(RoundedCornerShape(14.dp))
                     .clickable { onSelectStage(route) }
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.Center
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = bg,
+                    border = if (active) BorderStroke(1.dp, AntiqueGold.copy(alpha = 0.65f)) else null,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    if (completed && !active) {
-                        Icon(
-                            imageVector = Icons.Rounded.Check,
-                            contentDescription = null,
-                            tint = fg,
-                            modifier = Modifier.size(12.dp)
+                    Row(
+                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        if (completed && !active) {
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = null,
+                                tint = fg,
+                                modifier = Modifier.size(12.dp)
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                        }
+                        Text(
+                            text = label,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = fg,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Spacer(modifier = Modifier.width(3.dp))
                     }
-                    Text(
-                        text = label,
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                        color = fg,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
             }
         }
@@ -771,7 +805,7 @@ private fun TopToolbarAnalysisProgressStrip(
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         if (status.isRunning) {
-                            IconButton(onClick = onPause, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = Icons.Rounded.Pause,
                                     contentDescription = "Pause",
@@ -780,7 +814,7 @@ private fun TopToolbarAnalysisProgressStrip(
                                 )
                             }
                         } else if (status.isPausedByUser) {
-                            IconButton(onClick = onResume, modifier = Modifier.size(40.dp)) {
+                            IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     imageVector = Icons.Rounded.PlayArrow,
                                     contentDescription = "Resume",
@@ -789,7 +823,7 @@ private fun TopToolbarAnalysisProgressStrip(
                                 )
                             }
                         }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(40.dp)) {
+                        IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 imageVector = Icons.Rounded.Cancel,
                                 contentDescription = "Cancel",

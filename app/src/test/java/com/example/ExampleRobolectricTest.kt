@@ -43,6 +43,10 @@ class ExampleRobolectricTest {
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("HIRADIA", context.getString(R.string.app_name))
+        assertEquals("1.0.8", BuildConfig.VERSION_NAME)
+        assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_hiradia_logo))
+        assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_notification_hiradia))
+        assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.mipmap.ic_launcher))
     }
 
     @Test
@@ -247,7 +251,7 @@ class ExampleRobolectricTest {
     fun `pdf exporter renders presentation slide and editorial study notes RTL layout cleanly`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val project = HiradiaProject(
-            title = "آناتومی گیاهی پیشرفته",
+            title = "آناتومی گیاهی پیشرفته: بررسی تخصصی مریستم‌های رأسی، تمایز بافت‌های آوندی و ساختار سلولی گیاهان آوندی",
             settings = ProjectSettings(
                 presentationStyle = PresentationStyle.BOTANICAL_GREEN,
                 deckLanguage = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH
@@ -269,14 +273,14 @@ class ExampleRobolectricTest {
                 SlideItem(
                     index = 0,
                     layoutType = SlideLayoutType.TITLE_COVER,
-                    title = "بافت‌های آوندی و رشد اولیه",
+                    title = "بافت‌های آوندی و رشد اولیه در گیاهان دو‌لپه و تک‌لپه با بررسی میکروسکوپی",
                     subtitle = "فصل دوم • آناتومی گیاهی",
                     sourcePageRef = "p. 1"
                 ),
                 SlideItem(
                     index = 1,
                     layoutType = SlideLayoutType.COMPARISON_TABLE,
-                    title = "جدول مقایسه Xylem و Phloem",
+                    title = "جدول مقایسه ساختاری و عملکردی Xylem و Phloem در ساقه‌های چوبی و علفی",
                     tableHeaders = listOf("شاخص", "آوند چوبی (Xylem)", "آوند آبکش (Phloem)"),
                     tableRows = listOf(
                         listOf("جهت حرکت", "یک‌طرفه به سمت بالا", "دوطرفه (Source به Sink)"),
@@ -288,12 +292,27 @@ class ExampleRobolectricTest {
             )
         )
 
+        val schematicPath = ScientificDiagramRenderer(context).renderSlideSchematic(
+            slide = project.slides[1],
+            style = project.settings.presentationStyle,
+            language = project.settings.deckLanguage
+        )
+        val projectWithVisual = if (schematicPath != null) {
+            project.copy(
+                slides = project.slides.mapIndexed { idx, s ->
+                    if (idx == 1) s.copy(imagePath = schematicPath, imageCaption = "شکل ۱: مقایسه ساختار و انتقال مواد در آوند چوبی و آبکش") else s
+                }
+            )
+        } else {
+            project
+        }
+
         val exporter = PdfExporter(context)
         val slideBmp = android.graphics.Bitmap.createBitmap(960, 540, android.graphics.Bitmap.Config.ARGB_8888)
         val notesBmp = android.graphics.Bitmap.createBitmap(595, 842, android.graphics.Bitmap.Config.ARGB_8888)
         try {
             exporter.renderPreviewToCanvases(
-                project = project,
+                project = projectWithVisual.copy(slides = listOf(projectWithVisual.slides[1], projectWithVisual.slides[0])),
                 slideCanvas = android.graphics.Canvas(slideBmp),
                 notesCanvas = android.graphics.Canvas(notesBmp)
             )

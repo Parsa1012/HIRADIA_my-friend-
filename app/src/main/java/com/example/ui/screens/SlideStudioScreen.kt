@@ -57,6 +57,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -77,7 +78,6 @@ import com.example.ui.components.BeforeAfterImageDialog
 import com.example.ui.components.SlideCanvasPreview
 import com.example.ui.components.parseHexColor
 import com.example.ui.theme.ScientificWarning
-import com.example.ui.theme.ScientificWarningBg
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -175,7 +175,7 @@ fun SlideStudioScreen(
             if (failedSlideSectionCount > 0) {
                 item {
                     Surface(
-                        color = ScientificWarningBg,
+                        color = ScientificWarning.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(16.dp),
                         border = BorderStroke(1.dp, ScientificWarning.copy(alpha = 0.45f)),
                         modifier = Modifier.fillMaxWidth()
@@ -300,7 +300,7 @@ fun SlideStudioScreen(
             if (!activeSlide.imageWarning.isNullOrBlank()) {
                 item {
                     Surface(
-                        color = ScientificWarningBg,
+                        color = ScientificWarning.copy(alpha = 0.14f),
                         shape = RoundedCornerShape(14.dp),
                         border = BorderStroke(1.dp, ScientificWarning.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
@@ -575,15 +575,23 @@ fun SlideStudioScreen(
                                 shape = RoundedCornerShape(14.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
+                                var sliderScale by remember(activeSlide.id, activeSlide.textScale) {
+                                    mutableFloatStateOf(activeSlide.textScale)
+                                }
                                 Column(modifier = Modifier.padding(12.dp)) {
                                     Text(
-                                        text = "${strings.textScaleLabel}: ${(activeSlide.textScale * 100).toInt()}%",
+                                        text = "${strings.textScaleLabel}: ${(sliderScale * 100).toInt()}%",
                                         style = MaterialTheme.typography.titleSmall,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Slider(
-                                        value = activeSlide.textScale,
-                                        onValueChange = { onUpdateSlide(activeSlide.copy(textScale = it)) },
+                                        value = sliderScale,
+                                        onValueChange = { sliderScale = it },
+                                        onValueChangeFinished = {
+                                            if (sliderScale != activeSlide.textScale) {
+                                                onUpdateSlide(activeSlide.copy(textScale = sliderScale))
+                                            }
+                                        },
                                         valueRange = 0.8f..1.25f
                                     )
                                 }
@@ -595,24 +603,31 @@ fun SlideStudioScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Row(
-                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 val swatches = listOf("#1B3C2B", "#2D5A43", "#0F4C5C", "#8E6E24", "#5C2D2D")
                                 swatches.forEach { hex ->
                                     val selected = activeSlide.customAccentHex == hex
                                     Box(
+                                        contentAlignment = Alignment.Center,
                                         modifier = Modifier
-                                            .size(38.dp)
+                                            .size(48.dp)
                                             .clip(CircleShape)
-                                            .background(parseHexColor(hex))
-                                            .border(
-                                                width = if (selected) 3.dp else 1.dp,
-                                                color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
-                                                shape = CircleShape
-                                            )
                                             .clickable { onUpdateSlide(activeSlide.copy(customAccentHex = hex)) }
-                                    )
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(34.dp)
+                                                .clip(CircleShape)
+                                                .background(parseHexColor(hex))
+                                                .border(
+                                                    width = if (selected) 3.dp else 1.dp,
+                                                    color = if (selected) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.outline,
+                                                    shape = CircleShape
+                                                )
+                                        )
+                                    }
                                 }
                             }
 
@@ -635,7 +650,7 @@ fun SlideStudioScreen(
     }
 
     if (showRegenDialog) {
-        var instruction by remember { mutableStateOf("") }
+        var instruction by remember(activeSlide.id, showRegenDialog) { mutableStateOf("") }
         AlertDialog(
             onDismissRequest = { showRegenDialog = false },
             title = { Text(strings.regenerateSlideAction) },
@@ -663,7 +678,7 @@ fun SlideStudioScreen(
     }
 
     if (showIllustrationDialog) {
-        var prompt by remember {
+        var prompt by remember(activeSlide.id, showIllustrationDialog) {
             mutableStateOf(activeSlide.imagePrompt.ifBlank { "${activeSlide.title} scientific educational diagram" })
         }
         AlertDialog(

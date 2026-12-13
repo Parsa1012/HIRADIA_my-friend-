@@ -87,8 +87,7 @@ class PdfExporter(private val context: Context) {
             var pageInfo = PdfDocument.PageInfo.Builder(width, height, pageNum).create()
             var page = pdf.startPage(pageInfo)
             var canvas = page.canvas
-            drawNotesCoverHeader(canvas, width.toFloat(), project, isRtl)
-            var y = 166f
+            var y = drawNotesCoverHeader(canvas, width.toFloat(), project, isRtl)
 
             fun startNextPage() {
                 drawNotesFooter(canvas, width.toFloat(), height.toFloat(), pageNum, project.title, isRtl)
@@ -241,19 +240,16 @@ class PdfExporter(private val context: Context) {
                     y = tableResult + 10f
                 }
 
-                val imgPath = slide.imagePath ?: slide.originalImagePath
-                if (!imgPath.isNullOrBlank() && File(imgPath).exists()) {
-                    ensureSpace(215f)
-                    val frameRect = RectF(margin + 18f, y, width - margin - 18f, y + 178f)
-                    drawFramedBitmap(canvas, imgPath, frameRect, Color.parseColor("#C9A24D"))
-                    y += 184f
-                    if (slide.imageCaption.isNotBlank()) {
+                val imgPath = slide.imagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                    ?: slide.originalImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                if (imgPath != null) {
+                    val capLayout = if (slide.imageCaption.isNotBlank()) {
                         val capTag = when {
                             slide.isAiGeneratedImage -> if (isRtl) " [تصویرسازی آموزشی هوش مصنوعی]" else " [AI Educational Illustration]"
                             slide.imagePath != slide.originalImagePath -> if (isRtl) " [دیاگرام شماتیک علمی]" else " [Scientific Schematic]"
                             else -> ""
                         }
-                        val cap = buildLayout(
+                        buildLayout(
                             text = "${slide.imageCaption}$capTag",
                             widthPx = contentWidth,
                             spSize = 9.2f,
@@ -262,9 +258,15 @@ class PdfExporter(private val context: Context) {
                             isRtl = isRtl,
                             alignOverride = Layout.Alignment.ALIGN_CENTER
                         )
-                        ensureSpace(cap.height + 10f)
-                        canvas.save(); canvas.translate(margin, y); cap.draw(canvas); canvas.restore()
-                        y += cap.height + 10f
+                    } else null
+                    val neededSpace = 184f + (capLayout?.height?.plus(12f) ?: 6f)
+                    ensureSpace(neededSpace)
+                    val frameRect = RectF(margin + 18f, y, width - margin - 18f, y + 178f)
+                    drawFramedBitmap(canvas, imgPath, frameRect, Color.parseColor("#C9A24D"))
+                    y += 184f
+                    if (capLayout != null) {
+                        canvas.save(); canvas.translate(margin, y); capLayout.draw(canvas); canvas.restore()
+                        y += capLayout.height + 10f
                     }
                 }
 
@@ -350,37 +352,49 @@ class PdfExporter(private val context: Context) {
             canvas.drawRect(0f, 0f, width.toFloat(), 8f, topRibbon)
             canvas.drawRect(48f, height - 104f, width - 48f, height - 101f, topRibbon)
 
+            var coverY = 152f
             val titleLayout = buildLayout(slide.title, width - 120, 32f, Color.WHITE, true, isRtl, lineMult = 1.2f)
-            canvas.save(); canvas.translate(60f, 165f); titleLayout.draw(canvas); canvas.restore()
+            canvas.save(); canvas.translate(60f, coverY); titleLayout.draw(canvas); canvas.restore()
+            coverY += titleLayout.height + 14f
 
             if (slide.subtitle.isNotBlank()) {
                 val subLayout = buildLayout(slide.subtitle, width - 120, 17f, accentColor, false, isRtl, lineMult = 1.25f)
-                canvas.save(); canvas.translate(60f, 185f + titleLayout.height); subLayout.draw(canvas); canvas.restore()
+                if (coverY + subLayout.height < height - 114f) {
+                    canvas.save(); canvas.translate(60f, coverY); subLayout.draw(canvas); canvas.restore()
+                    coverY += subLayout.height + 14f
+                }
             }
             if (slide.bodyParagraph.isNotBlank()) {
                 val descLayout = buildLayout(slide.bodyParagraph, width - 120, 13f, Color.parseColor("#E5DFD2"), false, isRtl)
-                canvas.save(); canvas.translate(60f, 230f + titleLayout.height); descLayout.draw(canvas); canvas.restore()
+                if (coverY + descLayout.height < height - 110f) {
+                    canvas.save(); canvas.translate(60f, coverY); descLayout.draw(canvas); canvas.restore()
+                }
             }
         } else {
             val topStripe = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = titleColor }
             canvas.drawRect(0f, 0f, width.toFloat(), 5f, topStripe)
 
-            val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
-            canvas.drawRect(44f, 108f, width - 44f, 111f, accentPaint)
-
+            val titleY = 24f
             val titleLayout = buildLayout(slide.title, width - 110, 21.5f, titleColor, true, isRtl)
-            canvas.save(); canvas.translate(44f, 26f); titleLayout.draw(canvas); canvas.restore()
+            canvas.save(); canvas.translate(44f, titleY); titleLayout.draw(canvas); canvas.restore()
 
+            var headerBottom = titleY + titleLayout.height
             if (slide.subtitle.isNotBlank()) {
                 val subLayout = buildLayout(slide.subtitle, width - 110, 13f, accentColor, true, isRtl)
-                canvas.save(); canvas.translate(44f, 34f + titleLayout.height); subLayout.draw(canvas); canvas.restore()
+                val subY = headerBottom + 6f
+                canvas.save(); canvas.translate(44f, subY); subLayout.draw(canvas); canvas.restore()
+                headerBottom = subY + subLayout.height
             }
 
-            val imgPath = slide.imagePath ?: slide.originalImagePath
-            val hasImage = !imgPath.isNullOrBlank() && File(imgPath).exists()
-            val textWidth = if (hasImage) 482 else (width - 88)
-            val textX = if (hasImage && isRtl) width - 44f - textWidth else 44f
-            var curY = 124f
+            val dividerY = maxOf(96f, headerBottom + 10f)
+            val accentPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accentColor }
+            canvas.drawRect(44f, dividerY, width - 44f, dividerY + 3f, accentPaint)
+
+            val activeImgPath = slide.imagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                ?: slide.originalImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+            val textWidth = if (activeImgPath != null) 482 else (width - 88)
+            val textX = if (activeImgPath != null && isRtl) width - 44f - textWidth else 44f
+            var curY = dividerY + 14f
             val contentBottom = height - 48f
             val textScale = slide.textScale.coerceIn(0.8f, 1.25f)
 
@@ -421,10 +435,11 @@ class PdfExporter(private val context: Context) {
                 drawSlideTable(canvas, textX, curY + 4f, textWidth.toFloat(), contentBottom, slide.tableHeaders, slide.tableRows.take(5), isRtl)
             }
 
-            if (hasImage && imgPath != null) {
+            if (activeImgPath != null) {
                 val imgLeft = if (isRtl) 44f else (width - 44f - 364f)
-                val imgRect = RectF(imgLeft, 126f, imgLeft + 364f, 412f)
-                drawFramedBitmap(canvas, imgPath, imgRect, accentColor)
+                val imgTop = maxOf(122f, dividerY + 14f)
+                val imgRect = RectF(imgLeft, imgTop, imgLeft + 364f, 412f)
+                drawFramedBitmap(canvas, activeImgPath, imgRect, accentColor)
                 if (slide.imageCaption.isNotBlank()) {
                     val capSuffix = if (slide.isAiGeneratedImage) " • AI Visual" else ""
                     val capLayout = buildLayout(
@@ -450,19 +465,12 @@ class PdfExporter(private val context: Context) {
         canvas.save(); canvas.translate(44f, height - 30f); footerLayout.draw(canvas); canvas.restore()
     }
 
-    private fun drawNotesCoverHeader(canvas: Canvas, width: Float, project: HiradiaProject, isRtl: Boolean) {
+    private fun drawNotesCoverHeader(canvas: Canvas, width: Float, project: HiradiaProject, isRtl: Boolean): Float {
         canvas.drawColor(Color.parseColor("#FBF8F1"))
-        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B3C2B") }
-        canvas.drawRect(0f, 0f, width, 146f, headerPaint)
-        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C9A24D") }
-        canvas.drawRect(0f, 142f, width, 147f, goldPaint)
 
         val badgeTxt = if (isRtl) "جزوه علمی و ساختاریافته • هیرادیا" else "HIRADIA • EDITORIAL STUDY NOTES"
         val badgeL = buildLayout(badgeTxt, (width - 84).toInt(), 9.5f, Color.parseColor("#F3D58A"), true, isRtl)
-        canvas.save(); canvas.translate(42f, 22f); badgeL.draw(canvas); canvas.restore()
-
         val titleLayout = buildLayout(project.title, (width - 84).toInt(), 20f, Color.WHITE, true, isRtl, lineMult = 1.15f)
-        canvas.save(); canvas.translate(42f, 42f); titleLayout.draw(canvas); canvas.restore()
 
         val discipline = project.outline?.detectedDiscipline.orEmpty().ifBlank { if (isRtl) "سند دانشگاهی" else "Academic Document" }
         val sectionsCount = project.outline?.sections?.count { it.included } ?: project.slides.size
@@ -472,7 +480,21 @@ class PdfExporter(private val context: Context) {
             "$discipline  •  $sectionsCount sections  •  ${project.slides.size} slides"
         }
         val subLayout = buildLayout(metaLine, (width - 84).toInt(), 10.2f, Color.parseColor("#E3ECE6"), false, isRtl)
-        canvas.save(); canvas.translate(42f, 114f); subLayout.draw(canvas); canvas.restore()
+
+        val titleY = 22f + badgeL.height + 6f
+        val subY = titleY + titleLayout.height + 8f
+        val bannerH = maxOf(140f, subY + subLayout.height + 16f)
+
+        val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#1B3C2B") }
+        canvas.drawRect(0f, 0f, width, bannerH, headerPaint)
+        val goldPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#C9A24D") }
+        canvas.drawRect(0f, bannerH - 4f, width, bannerH + 1f, goldPaint)
+
+        canvas.save(); canvas.translate(42f, 22f); badgeL.draw(canvas); canvas.restore()
+        canvas.save(); canvas.translate(42f, titleY); titleLayout.draw(canvas); canvas.restore()
+        canvas.save(); canvas.translate(42f, subY); subLayout.draw(canvas); canvas.restore()
+
+        return bannerH + 18f
     }
 
     private fun drawNotesRunningHeader(canvas: Canvas, width: Float, project: HiradiaProject, isRtl: Boolean) {
@@ -750,14 +772,16 @@ class PdfExporter(private val context: Context) {
                 includePageNumber = project.settings.includePageNumbers
             )
         }
-        drawNotesCoverHeader(notesCanvas, 595f, project, isRtl)
-        drawNotesRunningHeader(notesCanvas, 595f, project, isRtl)
-        var y = 166f
+        var y = drawNotesCoverHeader(notesCanvas, 595f, project, isRtl)
         val contentWidth = 595 - 84
         project.outline?.let { outline ->
             if (outline.summary.isNotBlank()) {
+                val headingTxt = if (isRtl) "چکیده علمی منبع" else "Scientific Abstract"
+                val hLayout = buildLayout(headingTxt, contentWidth - 28, 11.5f, Color.parseColor("#1B3C2B"), true, isRtl)
                 val sumLayout = buildLayout(outline.summary, contentWidth - 28, 10.8f, Color.parseColor("#15201A"), false, isRtl)
                 drawCalloutBox(notesCanvas, 42f, y, contentWidth.toFloat(), sumLayout.height + 44f, Color.parseColor("#EDF3EE"), Color.parseColor("#1B3C2B"), isRtl)
+                notesCanvas.save(); notesCanvas.translate(56f, y + 12f); hLayout.draw(notesCanvas); notesCanvas.restore()
+                notesCanvas.save(); notesCanvas.translate(56f, y + 18f + hLayout.height); sumLayout.draw(notesCanvas); notesCanvas.restore()
                 y += sumLayout.height + 58f
             }
         }

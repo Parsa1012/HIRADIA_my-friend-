@@ -112,6 +112,18 @@ class InvalidRequestException(
     cause = cause
 )
 
+class ImageGenerationException(
+    val modelName: String,
+    detail: String,
+    cause: Throwable? = null
+) : HiradiaAiException(
+    errorCode = "IMAGE_GEN_EMPTY",
+    userMessageFa = "مدل $modelName تصویر خروجی برنگرداند: ${sanitizeSensitiveMessage(detail, 140)}",
+    isRetryable = true,
+    shouldRotateKey = false,
+    cause = cause
+)
+
 class UpstreamServerException(
     val statusCode: Int,
     detail: String,

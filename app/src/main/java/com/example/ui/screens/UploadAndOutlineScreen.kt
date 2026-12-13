@@ -75,7 +75,6 @@ import com.example.processing.DocumentProcessor
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.LiveAnalysisStatusCard
 import com.example.ui.theme.ScientificWarning
-import com.example.ui.theme.ScientificWarningBg
 import java.io.File
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -213,7 +212,7 @@ fun UploadAndOutlineScreen(
 
                         if (doc.qualityWarning != null) {
                             Surface(
-                                color = ScientificWarningBg,
+                                color = ScientificWarning.copy(alpha = 0.14f),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
@@ -528,7 +527,7 @@ private fun OutlineSectionExpandableCard(
                         )
                     }
                 }
-                IconButton(onClick = { editingExpanded = !editingExpanded }, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = { editingExpanded = !editingExpanded }, modifier = Modifier.size(48.dp)) {
                     Icon(
                         imageVector = if (editingExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.Edit,
                         contentDescription = null,
@@ -536,7 +535,7 @@ private fun OutlineSectionExpandableCard(
                         modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(onClick = onRemoveSection, modifier = Modifier.size(44.dp)) {
+                IconButton(onClick = onRemoveSection, modifier = Modifier.size(48.dp)) {
                     Icon(Icons.Rounded.DeleteOutline, contentDescription = deleteLabel, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(19.dp))
                 }
             }
@@ -614,7 +613,7 @@ private fun OutlineSectionExpandableCard(
 
             if (section.isUncertain) {
                 Surface(
-                    color = ScientificWarningBg,
+                    color = ScientificWarning.copy(alpha = 0.14f),
                     shape = RoundedCornerShape(8.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {

@@ -321,9 +321,9 @@ class PptxExporter(private val context: Context) {
                     id = 3,
                     name = "Title",
                     x = 600000L,
-                    y = 320000L,
+                    y = 260000L,
                     cx = 10992000L,
-                    cy = 680000L,
+                    cy = 620000L,
                     paragraphsXml = paragraphXml(slide.title, titleHex, if (slide.layoutType == SlideLayoutType.TITLE_COVER) 3400 else 2600, true, algn, rtlAttr)
                 )
             )
@@ -335,9 +335,9 @@ class PptxExporter(private val context: Context) {
                         id = 4,
                         name = "Subtitle",
                         x = 600000L,
-                        y = 950000L,
+                        y = 910000L,
                         cx = 10992000L,
-                        cy = 320000L,
+                        cy = 330000L,
                         paragraphsXml = paragraphXml(slide.subtitle, accentHex, 1500, false, algn, rtlAttr)
                     )
                 )

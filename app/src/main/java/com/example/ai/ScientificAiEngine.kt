@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
+import com.example.model.DocFormat
 import com.example.model.IssueSeverity
 import com.example.model.OutlineSection
 import com.example.model.ProjectSettings
@@ -152,9 +153,9 @@ class ScientificAiEngine(
             }
         )
 
-    private fun firebaseImageModel(): GenerativeModel =
+    private fun firebaseImageModel(modelName: String = GeminiModelCatalog.IMAGE_PRIMARY_MODEL): GenerativeModel =
         Firebase.ai.generativeModel(
-            modelName = GeminiModelCatalog.IMAGE_PRIMARY_MODEL,
+            modelName = modelName,
             generationConfig = generationConfig {
                 responseModalities = listOf(ResponseModality.IMAGE)
             }
@@ -252,13 +253,18 @@ class ScientificAiEngine(
         requestLabel: String = "Task",
         preferIdleKeys: Boolean = true,
         minTimeoutMs: Int = 0,
+        useTextModelChain: Boolean = true,
         onKeyAssigned: (maskedKeyLabel: String, modelName: String) -> Unit = { _, _ -> },
         onRetry: () -> Unit = {},
         onLog: (String) -> Unit,
         block: suspend (apiKey: String, keyId: String, modelName: String, timeoutMs: Int) -> T
     ): T {
         val cfg = apiKeyPool.executionConfig.value
-        val modelChain = GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
+        val modelChain = if (useTextModelChain) {
+            GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
+        } else {
+            listOf(cfg.primaryModel)
+        }
         var modelIdx = 0
         val triedKeysInRound = mutableSetOf<String>()
         var lastException: Exception? = null
@@ -411,8 +417,8 @@ class ScientificAiEngine(
             } catch (e: ModelNotFoundException) {
                 lastException = e
                 onRetry()
-                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
-                if (modelIdx + 1 < modelChain.size) {
+                if (useTextModelChain && modelIdx + 1 < modelChain.size) {
+                    val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
                     modelIdx++
                     triedKeysInRound.clear()
                     eventLogger.log(
@@ -422,15 +428,15 @@ class ScientificAiEngine(
                         e,
                         onLog
                     )
+                    delay(retryWaitMs)
                 } else {
-                    triedKeysInRound += keyEntry.id
                     eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
+                    throw e
                 }
-                delay(retryWaitMs)
             } catch (e: InvalidRequestException) {
                 lastException = e
                 onRetry()
-                if (modelIdx + 1 < modelChain.size) {
+                if (useTextModelChain && modelIdx + 1 < modelChain.size) {
                     modelIdx++
                     triedKeysInRound.clear()
                     eventLogger.log(
@@ -445,6 +451,10 @@ class ScientificAiEngine(
                     eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
                     throw e
                 }
+            } catch (e: ImageGenerationException) {
+                lastException = e
+                eventLogger.log(AiEventSeverity.WARN, "ImageRouter", e.userMessageFa, e, onLog)
+                throw e
             } catch (e: UpstreamServerException) {
                 lastException = e
                 onRetry()
@@ -889,7 +899,7 @@ class ScientificAiEngine(
         var unitCounter = 0
 
         docs.forEach { doc ->
-            if (doc.pageImagePaths.isNotEmpty() && apiKeyPool.hasAnyEnabledKey()) {
+            if (doc.pageImagePaths.isNotEmpty() && (apiKeyPool.hasAnyEnabledKey() || doc.format == DocFormat.PDF)) {
                 val pages = doc.pageImagePaths.take(DocumentProcessor.MAX_PDF_RENDER_PAGES)
                 val grouped = pages.chunked(pagesPerUnit)
                 var pageCursor = 1
@@ -1050,7 +1060,7 @@ class ScientificAiEngine(
         val totalTargetSlides = when {
             settings.slideCountMode.targetCount > 0 -> settings.slideCountMode.targetCount
             settings.customSlideCount > 0 && settings.slideCountMode.name == "CUSTOM" -> settings.customSlideCount
-            else -> (activeSections.size + if (settings.includeObjectives) 2 else 1 + if (settings.includeSummary || settings.includeGlossary) 1 else 0).coerceIn(4, 24)
+            else -> (activeSections.size + 1 + (if (settings.includeObjectives) 1 else 0) + (if (settings.includeSummary || settings.includeGlossary) 1 else 0)).coerceIn(4, 24)
         }
 
         val sectionGroups = activeSections.chunked(sectionsPerBatch)
@@ -1324,6 +1334,7 @@ class ScientificAiEngine(
             executeViaKeyPool(
                 requestLabel = "ImageGen",
                 minTimeoutMs = 55_000,
+                useTextModelChain = false,
                 onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "ImageGen", msg) }
             ) { apiKey, keyId, _, timeoutMs ->
                 generateImageAcrossModels(
@@ -1338,12 +1349,11 @@ class ScientificAiEngine(
             if (!isFirebaseReady(context)) {
                 error("برای تولید تصویر علمی، حداقل یک کلید Gemini API در تنظیمات وارد کنید.")
             }
-            withTimeout(IMAGE_TIMEOUT_MS) {
-                firebaseImageModel().generateContent(prompt)
-                    .candidates.firstOrNull()
-                    ?.content?.parts?.filterIsInstance<ImagePart>()
-                    ?.firstOrNull()?.image
-            } ?: error("Image model did not return a generated illustration.")
+            generateFirebaseImageWithFallback(content { text(prompt) })
+                ?: throw ImageGenerationException(
+                    GeminiModelCatalog.IMAGE_FALLBACK_MODEL,
+                    "Image model did not return a generated illustration."
+                )
         }
 
         saveBitmapToFiles(bitmap, "ai_sci")
@@ -1367,6 +1377,7 @@ class ScientificAiEngine(
             executeViaKeyPool(
                 requestLabel = "DiagramEnhance",
                 minTimeoutMs = 55_000,
+                useTextModelChain = false,
                 onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "DiagramEnhance", msg) }
             ) { apiKey, keyId, _, timeoutMs ->
                 generateImageAcrossModels(
@@ -1388,18 +1399,37 @@ class ScientificAiEngine(
                     image(originalBmp)
                     text(prompt)
                 }
-                withTimeout(IMAGE_TIMEOUT_MS) {
-                    firebaseImageModel().generateContent(promptContent)
-                        .candidates.firstOrNull()
-                        ?.content?.parts?.filterIsInstance<ImagePart>()
-                        ?.firstOrNull()?.image
-                } ?: error("Image model could not reconstruct this diagram.")
+                generateFirebaseImageWithFallback(promptContent)
+                    ?: throw ImageGenerationException(
+                        GeminiModelCatalog.IMAGE_FALLBACK_MODEL,
+                        "Image model could not reconstruct this diagram."
+                    )
             } finally {
                 originalBmp.recycle()
             }
         }
 
         saveBitmapToFiles(resultBitmap, "ai_enh")
+    }
+
+    private suspend fun generateFirebaseImageWithFallback(promptContent: Content): Bitmap? {
+        for ((idx, modelName) in GeminiModelCatalog.supportedImageModels.withIndex()) {
+            try {
+                val img = withTimeout(IMAGE_TIMEOUT_MS) {
+                    firebaseImageModel(modelName).generateContent(promptContent)
+                        .candidates.firstOrNull()
+                        ?.content?.parts?.filterIsInstance<ImagePart>()
+                        ?.firstOrNull()?.image
+                }
+                if (img != null) return img
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                eventLogger.log(AiEventSeverity.WARN, "FirebaseImage", "مدل تصویر $modelName خطا داد (${e.message})", e)
+                if (idx == GeminiModelCatalog.supportedImageModels.lastIndex) throw e
+            }
+        }
+        return null
     }
 
     private suspend fun generateImageAcrossModels(
@@ -1430,9 +1460,13 @@ class ScientificAiEngine(
                 lastModelError = e
                 eventLogger.log(AiEventSeverity.WARN, "ImageRouter", "مدل تصویر $modelName درخواست را نپذیرفت (400)؛ آزمایش مدل بعدی...", e)
                 if (idx == imageModels.lastIndex) throw e
+            } catch (e: ImageGenerationException) {
+                lastModelError = e
+                eventLogger.log(AiEventSeverity.WARN, "ImageRouter", "مدل تصویر $modelName تصویری برنگرداند؛ آزمایش مدل بعدی...", e)
+                if (idx == imageModels.lastIndex) throw e
             }
         }
-        throw lastModelError ?: InvalidRequestException("image", "No supported image model succeeded.")
+        throw lastModelError ?: ImageGenerationException("image", "No supported image model succeeded.")
     }
 
     suspend fun runQualityControl(
@@ -1489,7 +1523,18 @@ class ScientificAiEngine(
             appendLine("Identify: omitted key scientific concepts, altered terminology, unsupported claims, or broken RTL/bilingual terms.")
             appendLine("NEVER state the deck is scientifically verified; frame findings as assistive audit checks.")
             appendLine("SOURCE SUMMARY: ${outline?.summary.orEmpty()}")
-            appendLine("SOURCE EXCERPT: ${docs.joinToString("\n") { it.extractedText.take(2500) }}")
+            val outlineDigest = outline?.sections.orEmpty().take(18).joinToString("\n") { s ->
+                "- ${s.title} [p.${s.pageRef}]: ${s.subtitle} | ${s.keyConcepts.take(4).joinToString("; ")}"
+            }
+            if (outlineDigest.isNotBlank()) {
+                appendLine("SOURCE OUTLINE SECTIONS:\n$outlineDigest")
+            }
+            val textExcerpts = docs.mapNotNull { doc ->
+                doc.extractedText.takeIf { it.isNotBlank() && !it.startsWith("PDF Document") }?.take(2200)
+            }.joinToString("\n")
+            if (textExcerpts.isNotBlank()) {
+                appendLine("SOURCE EXCERPT:\n$textExcerpts")
+            }
             appendLine("GENERATED SLIDES:")
             slides.forEachIndexed { idx, s ->
                 appendLine("[$idx] ${s.title} (p.${s.sourcePageRef}): ${s.bullets.joinToString("; ")} ${s.bodyParagraph.take(300)}")
