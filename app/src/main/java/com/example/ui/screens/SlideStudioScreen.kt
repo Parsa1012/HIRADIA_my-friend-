@@ -534,6 +534,17 @@ fun SlideStudioScreen(
                                 modifier = Modifier.fillMaxWidth()
                             )
                             OutlinedTextField(
+                                value = activeSlide.formulas.joinToString("\n"),
+                                onValueChange = { raw ->
+                                    val list = raw.split("\n").map { it.trim() }.filter { it.isNotEmpty() }
+                                    onUpdateSlide(activeSlide.copy(formulas = list))
+                                },
+                                label = { Text(if (isFa) "فرمول‌ها و معادلات علمی (هر خط یک فرمول)" else "Formulas & Equations (one per line)") },
+                                shape = RoundedCornerShape(12.dp),
+                                minLines = 2,
+                                modifier = Modifier.fillMaxWidth().testTag("edit_slide_formulas_input")
+                            )
+                            OutlinedTextField(
                                 value = activeSlide.speakerNotes,
                                 onValueChange = { onUpdateSlide(activeSlide.copy(speakerNotes = it)) },
                                 label = { Text(if (isFa) "یادداشت سخنران / نکات تدریس" else "Speaker & Teaching Notes") },

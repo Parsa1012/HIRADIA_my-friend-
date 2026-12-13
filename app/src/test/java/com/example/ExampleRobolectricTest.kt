@@ -6,6 +6,7 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.ai.AiSchemasAndParsers
 import com.example.ai.AnalysisCheckpointStore
 import com.example.ai.ScientificDiagramRenderer
+import com.example.ai.SlideCheckpointData
 import com.example.export.PdfExporter
 import com.example.export.PptxExporter
 import com.example.model.ContentLevel
@@ -25,6 +26,7 @@ import com.example.model.WritingStyle
 import com.example.processing.DocumentProcessor
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -43,7 +45,7 @@ class ExampleRobolectricTest {
     fun `read app name from context`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         assertEquals("HIRADIA", context.getString(R.string.app_name))
-        assertEquals("1.0.8", BuildConfig.VERSION_NAME)
+        assertEquals("1.0.9", BuildConfig.VERSION_NAME)
         assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_hiradia_logo))
         assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.drawable.ic_notification_hiradia))
         assertNotNull(androidx.core.content.ContextCompat.getDrawable(context, R.mipmap.ic_launcher))
@@ -70,6 +72,7 @@ class ExampleRobolectricTest {
                     index = 0,
                     layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
                     title = "ساختار مریستم",
+                    formulas = listOf("ΔG = ΔH - T·ΔS"),
                     bullets = listOf("تقسیم میتوزی فعال", "تولید بافت‌های اولیه"),
                     sourcePageRef = "p. 14"
                 )
@@ -80,6 +83,7 @@ class ExampleRobolectricTest {
         assertEquals(project.title, decoded.title)
         assertEquals("Apical Meristem", decoded.outline?.terminology?.first()?.english)
         assertEquals(1, decoded.slides.size)
+        assertEquals(listOf("ΔG = ΔH - T·ΔS"), decoded.slides.first().formulas)
         assertEquals("p. 14", decoded.slides.first().sourcePageRef)
     }
 
@@ -198,6 +202,28 @@ class ExampleRobolectricTest {
             assertNotNull(loaded)
             assertEquals("آناتومی گیاهی", loaded?.mainSubject)
             assertNull(store.loadCachedOutline(sigDetailed))
+
+            val slide = SlideItem(
+                index = 0,
+                layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+                title = "ترمودینامیک زیستی",
+                formulas = listOf("ΔG = ΔH - T·ΔS")
+            )
+            val deckSig = store.computeDeckSignature(outline, ProjectSettings())
+            store.saveSlideCheckpoint(
+                SlideCheckpointData(
+                    projectId = "proj-slide-1",
+                    signature = deckSig,
+                    totalBatches = 2,
+                    completedBatches = mapOf(0 to listOf(slide))
+                )
+            )
+            assertTrue(store.hasSlideCheckpoint("proj-slide-1"))
+            val loadedSlideCkpt = store.loadSlideCheckpoint("proj-slide-1", deckSig)
+            assertNotNull(loadedSlideCkpt)
+            assertEquals(listOf("ΔG = ΔH - T·ΔS"), loadedSlideCkpt!!.completedBatches[0]?.first()?.formulas)
+            store.clearAll("proj-slide-1")
+            assertFalse(store.hasSlideCheckpoint("proj-slide-1"))
         } finally {
             tempDir.deleteRecursively()
         }

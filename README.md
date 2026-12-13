@@ -1,7 +1,7 @@
 # HIRADIA (هیرادیا) — Science Deck AI
 
 > **Turn Knowledge Into Visual Science**  
-> Native Android Application (`com.hiradia.academic`) • v1.0.8
+> Native Android Application (`com.hiradia.academic`) • v1.0.9
 
 ---
 
@@ -9,7 +9,7 @@
 
 **هیرادیا (HIRADIA)** یک اپلیکیشن تخصصی اندروید برای تبدیل اسناد دانشگاهی و علمی (PDF، DOCX، PPTX و تصویر صفحات کتاب تا ۷۰ صفحه) به ارائه‌های پاورپوینت قابل ویرایش (`.pptx`) و جزوه‌های مطالعاتی `.pdf` با پشتیبانی کامل از زبان فارسی راست‌به‌چپ (RTL)، تایپوگرافی **Vazirmatn** و اصطلاحات دوزبانه فارسی–انگلیسی–لاتین است.
 
-امکانات کلیدی هیرادیا در نسخه ۱.۰.۳:
+امکانات کلیدی هیرادیا در نسخه ۱.۰.۹:
 - **استخر هوشمند چند کلید API با اولویت و پیش‌فرض آماده**: پشتیبانی از اولویت‌بندی ترتیبی (`1, 2, 3...`)، چرخش چرخشی و پردازش هم‌زمان کنترل‌شده همراه با پیش‌فرض‌های یک‌ضربه‌ای «پایدار و اقتصادی»، «سرعت بالا» و «ضدقطعی و مقاوم» روی مدل پیش‌فرض `gemini-3.5-flash-lite`.
 - **پردازش تا ۷۰ صفحه با ازسرگیری خودکار**: ذخیره پایدار پیشرفت هر صفحه (Checkpoint) و ادامه خودکار از همان صفحه متوقف‌شده هنگام Timeout یا قطعی اینترنت.
 - **سرویس پس‌زمینه و نوار پیشرفت زنده**: نمایش درصد و صفحه فعلی هم در نوار ابزار بالای برنامه و هم در اعلان اندروید (`ForegroundService`) بدون توقف هنگام خروج از اپ.
@@ -42,4 +42,4 @@
    ```bash
    ./gradlew :app:testDebugUnitTest
    ```
-4. GitHub Actions automatically builds, tests, and publishes `HIRADIA-v1.0.8.apk` (zero signing secrets required).
+4. GitHub Actions automatically builds, tests, and publishes `HIRADIA-v1.0.9.apk` (zero signing secrets or encryption required).

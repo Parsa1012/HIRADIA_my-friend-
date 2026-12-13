@@ -3,7 +3,9 @@ package com.example.ai
 import android.content.Context
 import android.util.Log
 import com.example.model.DeckLanguage
+import com.example.model.ProjectSettings
 import com.example.model.ScientificOutline
+import com.example.model.SlideItem
 import com.example.model.UploadedDocItem
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,6 +18,14 @@ data class AnalysisCheckpointData(
     val signature: String,
     val totalUnits: Int,
     val completedUnits: Map<Int, ScientificOutline>,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+data class SlideCheckpointData(
+    val projectId: String,
+    val signature: String,
+    val totalBatches: Int,
+    val completedBatches: Map<Int, List<SlideItem>>,
     val updatedAt: Long = System.currentTimeMillis()
 )
 
@@ -44,6 +54,24 @@ class AnalysisCheckpointStore(private val baseDir: File) {
                 append(d.pageCount).append(':')
                 append(d.pageImagePaths.size).append(':')
                 append(d.extractedText.length).append(';')
+            }
+        }
+        return raw.hashCode().toString()
+    }
+
+    fun computeDeckSignature(
+        outline: ScientificOutline,
+        settings: ProjectSettings
+    ): String {
+        val raw = buildString {
+            append(outline.mainSubject).append('|')
+            append(settings.deckLanguage.name).append('|')
+            append(settings.contentLevel.name).append('|')
+            append(settings.writingStyle.name).append('|')
+            append(settings.slideCountMode.name).append(':')
+            append(settings.customSlideCount).append('|')
+            outline.sections.filter { it.included }.forEach { s ->
+                append(s.id).append(':').append(s.title).append(';')
             }
         }
         return raw.hashCode().toString()
@@ -80,6 +108,11 @@ class AnalysisCheckpointStore(private val baseDir: File) {
     private fun fileFor(projectId: String): File {
         val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
         return File(baseDir, "ckpt_${safeId}.json")
+    }
+
+    private fun slideFileFor(projectId: String): File {
+        val safeId = projectId.replace(Regex("[^a-zA-Z0-9_-]"), "_").ifBlank { "default" }
+        return File(baseDir, "slide_ckpt_${safeId}.json")
     }
 
     @Synchronized
@@ -141,5 +174,82 @@ class AnalysisCheckpointStore(private val baseDir: File) {
     fun clear(projectId: String) {
         val target = fileFor(projectId)
         if (target.exists()) target.delete()
+    }
+
+    @Synchronized
+    fun hasSlideCheckpoint(projectId: String): Boolean = slideFileFor(projectId).exists()
+
+    @Synchronized
+    fun loadSlideCheckpoint(projectId: String, expectedSignature: String): SlideCheckpointData? {
+        val file = slideFileFor(projectId)
+        if (!file.exists()) return null
+        return runCatching {
+            val root = JSONObject(file.readText(Charsets.UTF_8))
+            val sig = root.optString("signature")
+            if (sig != expectedSignature) return null
+            val total = root.optInt("totalBatches", 0)
+            val batchesArr = root.optJSONArray("batches") ?: JSONArray()
+            val map = linkedMapOf<Int, List<SlideItem>>()
+            for (i in 0 until batchesArr.length()) {
+                val item = batchesArr.getJSONObject(i)
+                val batchIdx = item.optInt("index", -1)
+                val slidesArr = item.optJSONArray("slides") ?: continue
+                if (batchIdx >= 0) {
+                    val parsed = (0 until slidesArr.length()).mapNotNull { sIdx ->
+                        slidesArr.optJSONObject(sIdx)?.let {
+                            AiSchemasAndParsers.parseSingleSlideObject(it, sIdx)
+                        }
+                    }
+                    if (parsed.isNotEmpty()) {
+                        map[batchIdx] = parsed
+                    }
+                }
+            }
+            SlideCheckpointData(
+                projectId = projectId,
+                signature = sig,
+                totalBatches = total,
+                completedBatches = map,
+                updatedAt = root.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }.onFailure { err ->
+            Log.w(TAG, "Could not parse slide checkpoint for $projectId: ${err.message}")
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun saveSlideCheckpoint(data: SlideCheckpointData) {
+        if (!baseDir.exists()) baseDir.mkdirs()
+        val target = slideFileFor(data.projectId)
+        val tmp = File(baseDir, "${target.name}.tmp")
+        val root = JSONObject().apply {
+            put("projectId", data.projectId)
+            put("signature", data.signature)
+            put("totalBatches", data.totalBatches)
+            put("updatedAt", data.updatedAt)
+            put("batches", JSONArray().apply {
+                data.completedBatches.toSortedMap().forEach { (idx, slides) ->
+                    put(JSONObject().apply {
+                        put("index", idx)
+                        put("slides", AiSchemasAndParsers.serializeSlideListJson(slides).optJSONArray("slides"))
+                    })
+                }
+            })
+        }
+        tmp.writeText(root.toString(), Charsets.UTF_8)
+        if (target.exists()) target.delete()
+        tmp.renameTo(target)
+    }
+
+    @Synchronized
+    fun clearSlideCheckpoint(projectId: String) {
+        val target = slideFileFor(projectId)
+        if (target.exists()) target.delete()
+    }
+
+    @Synchronized
+    fun clearAll(projectId: String) {
+        clear(projectId)
+        clearSlideCheckpoint(projectId)
     }
 }

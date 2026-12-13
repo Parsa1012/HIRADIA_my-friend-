@@ -1,6 +1,7 @@
 package com.example.export
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color
@@ -20,7 +21,10 @@ import com.example.model.PresentationStyle
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.File
 import java.io.FileOutputStream
 
@@ -48,6 +52,8 @@ class PdfExporter(private val context: Context) {
 
         try {
             project.slides.forEachIndexed { idx, slide ->
+                currentCoroutineContext().ensureActive()
+                if (idx > 0 && idx % 3 == 0) yield()
                 val pageInfo = PdfDocument.PageInfo.Builder(width, height, idx + 1).create()
                 val page = pdf.startPage(pageInfo)
                 drawSlidePage(
@@ -157,6 +163,8 @@ class PdfExporter(private val context: Context) {
 
             var sectionSeq = 0
             project.slides.forEachIndexed { idx, slide ->
+                currentCoroutineContext().ensureActive()
+                if (idx > 0) yield()
                 if (idx == 0 && slide.layoutType == SlideLayoutType.TITLE_COVER) return@forEachIndexed
                 sectionSeq++
 
@@ -221,6 +229,37 @@ class PdfExporter(private val context: Context) {
                         val textX = if (isRtl) margin + 10f else margin + 32f
                         canvas.save(); canvas.translate(textX, y + (rowH - sLayout.height) / 2f); sLayout.draw(canvas); canvas.restore()
                         y += rowH + 5f
+                    }
+                    y += 4f
+                }
+
+                if (slide.formulas.isNotEmpty()) {
+                    val fFill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#EEF4F0") }
+                    val fBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#2D5A43")
+                        alpha = 140
+                        style = Paint.Style.STROKE
+                        strokeWidth = 1f
+                    }
+                    slide.formulas.take(4).forEach { formula ->
+                        val cleanF = formula.trim()
+                        if (cleanF.isNotEmpty()) {
+                            val fLayout = buildLayout(
+                                text = cleanF,
+                                widthPx = contentWidth - 24,
+                                spSize = 10.2f,
+                                color = Color.parseColor("#1B3C2B"),
+                                bold = true,
+                                isRtl = false
+                            )
+                            val boxH = (fLayout.height + 14f).coerceAtLeast(26f)
+                            ensureSpace(boxH + 6f)
+                            val rect = RectF(margin, y, margin + contentWidth, y + boxH)
+                            canvas.drawRoundRect(rect, 8f, 8f, fFill)
+                            canvas.drawRoundRect(rect, 8f, 8f, fBorder)
+                            canvas.save(); canvas.translate(margin + 12f, y + (boxH - fLayout.height) / 2f); fLayout.draw(canvas); canvas.restore()
+                            y += boxH + 6f
+                        }
                     }
                     y += 4f
                 }
@@ -428,6 +467,40 @@ class PdfExporter(private val context: Context) {
                     canvas.drawRoundRect(RectF(textX, curY - 2f, textX + textWidth, curY + sLayout.height + 6f), 6f, 6f, stepCard)
                     canvas.save(); canvas.translate(textX + 7f, curY + 2f); sLayout.draw(canvas); canvas.restore()
                     curY += sLayout.height + 10f
+                }
+            }
+
+            if (slide.formulas.isNotEmpty()) {
+                val formulaFill = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor
+                    alpha = 24
+                }
+                val formulaBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = accentColor
+                    alpha = 150
+                    style = Paint.Style.STROKE
+                    strokeWidth = 1f
+                }
+                slide.formulas.take(3).forEach { formula ->
+                    val cleanF = formula.trim()
+                    if (cleanF.isNotEmpty()) {
+                        val fLayout = buildLayout(
+                            text = cleanF,
+                            widthPx = textWidth - 18,
+                            spSize = 11.4f * textScale,
+                            color = titleColor,
+                            bold = true,
+                            isRtl = false
+                        )
+                        val boxH = fLayout.height + 10f
+                        if (curY + boxH < contentBottom) {
+                            val boxRect = RectF(textX, curY, textX + textWidth, curY + boxH)
+                            canvas.drawRoundRect(boxRect, 7f, 7f, formulaFill)
+                            canvas.drawRoundRect(boxRect, 7f, 7f, formulaBorder)
+                            canvas.save(); canvas.translate(textX + 9f, curY + 5f); fLayout.draw(canvas); canvas.restore()
+                            curY += boxH + 6f
+                        }
+                    }
                 }
             }
 
@@ -697,13 +770,32 @@ class PdfExporter(private val context: Context) {
         val padded = RectF(dest.left + 8f, dest.top + 8f, dest.right - 8f, dest.bottom - 8f)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return
         var sample = 1
         val reqW = padded.width().toInt().coerceAtLeast(320)
         val reqH = padded.height().toInt().coerceAtLeast(320)
         while ((bounds.outWidth / (sample * 2)) >= reqW && (bounds.outHeight / (sample * 2)) >= reqH) {
             sample *= 2
         }
-        val bmp = BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample }) ?: return
+        val bmp = try {
+            BitmapFactory.decodeFile(
+                path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            runCatching {
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sample * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            }.getOrNull()
+        } ?: return
         try {
             val scale = minOf(padded.width() / bmp.width.coerceAtLeast(1), padded.height() / bmp.height.coerceAtLeast(1))
             val drawW = bmp.width * scale

@@ -115,7 +115,7 @@ fun AiEngineConfigSection(
                                     color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = preset.descFa,
+                                    text = if (isFa) preset.descFa else preset.descEn,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -199,7 +199,7 @@ fun AiEngineConfigSection(
             }
 
             Text(
-                text = config.keySelectionMode.descFa,
+                text = if (isFa) config.keySelectionMode.descFa else config.keySelectionMode.descEn,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

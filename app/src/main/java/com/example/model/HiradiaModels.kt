@@ -162,6 +162,7 @@ data class SlideItem(
     val subtitle: String = "",
     val bullets: List<String> = emptyList(),
     val bodyParagraph: String = "",
+    val formulas: List<String> = emptyList(),
     val processSteps: List<String> = emptyList(),
     val tableHeaders: List<String> = emptyList(),
     val tableRows: List<List<String>> = emptyList(),
@@ -305,6 +306,7 @@ object ProjectJsonCodec {
                 put("subtitle", sl.subtitle)
                 put("bullets", JSONArray(sl.bullets))
                 put("bodyParagraph", sl.bodyParagraph)
+                put("formulas", JSONArray(sl.formulas))
                 put("processSteps", JSONArray(sl.processSteps))
                 put("tableHeaders", JSONArray(sl.tableHeaders))
                 put("tableRows", JSONArray().apply {
@@ -439,6 +441,7 @@ object ProjectJsonCodec {
                 subtitle = sl.optString("subtitle"),
                 bullets = sl.optJSONArray("bullets").toStringList(),
                 bodyParagraph = sl.optString("bodyParagraph"),
+                formulas = sl.optJSONArray("formulas").toStringList(),
                 processSteps = sl.optJSONArray("processSteps").toStringList(),
                 tableHeaders = sl.optJSONArray("tableHeaders").toStringList(),
                 tableRows = rows,

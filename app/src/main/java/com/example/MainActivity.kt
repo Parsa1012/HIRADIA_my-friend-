@@ -432,6 +432,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onAddApiKeys = { raw, label -> viewModel.addApiKeys(raw, label) },
                                     onUpdateApiKey = { id, lbl, key, prio -> viewModel.updateApiKey(id, lbl, key, prio) },
                                     onMoveKeyPriority = { id, delta -> viewModel.moveKeyPriority(id, delta) },
+                                    onMoveKeyModelPriority = { id, modelId, delta -> viewModel.moveKeyModelPriority(id, modelId, delta) },
                                     onToggleApiKey = { id, en -> viewModel.toggleApiKey(id, en) },
                                     onRemoveApiKey = { viewModel.removeApiKey(it) },
                                     onTestApiKey = { viewModel.testApiKey(it) },

@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import org.xmlpull.v1.XmlPullParser
 import java.io.File
 import java.io.FileOutputStream
@@ -152,6 +153,7 @@ class DocumentProcessor(private val context: Context) {
                                 bitmap.recycle()
                             }
                         }
+                        if ((pageIndex + 1) % 2 == 0) yield()
                     }
                 }
             }
@@ -463,27 +465,102 @@ class DocumentProcessor(private val context: Context) {
         return if (samples == 0L) 10.0 else totalDiff.toDouble() / samples.toDouble()
     }
 
-    fun loadScaledBitmap(path: String, maxDim: Int = 1024): Bitmap? {
+    /**
+     * Estimates visual/formula/diagram density of a rendered page or slide (0f..1f)
+     * using a low-memory inSampleSize=4 RGB_565 decode so heavy pages get smaller batches.
+     */
+    fun estimatePageHeavinessScore(path: String): Float {
+        val file = File(path)
+        if (!file.exists()) return 0.5f
+        val fileKb = file.length() / 1024f
+        val sizeFactor = ((fileKb - 70f) / 280f).coerceIn(0f, 1f)
+        val sampled = loadScaledBitmap(path, maxDim = 360, preferRgb565 = true) ?: return sizeFactor
+        return try {
+            val stepX = max(1, sampled.width / 48)
+            val stepY = max(1, sampled.height / 48)
+            var edgeHits = 0
+            var coloredHits = 0
+            var darkInkHits = 0
+            var totalSamples = 0
+            var y = stepY
+            while (y < sampled.height - stepY) {
+                var x = stepX
+                while (x < sampled.width - stepX) {
+                    val c = sampled.getPixel(x, y)
+                    val cx = sampled.getPixel(x + stepX, y)
+                    val r = Color.red(c)
+                    val g = Color.green(c)
+                    val b = Color.blue(c)
+                    val luma = (r + g + b) / 3
+                    val lx = (Color.red(cx) + Color.green(cx) + Color.blue(cx)) / 3
+                    if (abs(luma - lx) > 22) edgeHits++
+                    if (luma < 175) darkInkHits++
+                    val maxCh = max(r, max(g, b))
+                    val minCh = min(r, min(g, b))
+                    if (maxCh - minCh > 28) coloredHits++
+                    totalSamples++
+                    x += stepX
+                }
+                y += stepY
+            }
+            if (totalSamples == 0) return sizeFactor
+            val edgeRatio = (edgeHits.toFloat() / totalSamples * 3.5f).coerceIn(0f, 1f)
+            val colorRatio = (coloredHits.toFloat() / totalSamples * 4.0f).coerceIn(0f, 1f)
+            val inkRatio = (darkInkHits.toFloat() / totalSamples * 2.5f).coerceIn(0f, 1f)
+            ((edgeRatio * 0.42f) + (colorRatio * 0.28f) + (inkRatio * 0.15f) + (sizeFactor * 0.15f))
+                .coerceIn(0f, 1f)
+        } finally {
+            sampled.recycle()
+        }
+    }
+
+    fun loadScaledBitmap(
+        path: String,
+        maxDim: Int = 1024,
+        preferRgb565: Boolean = false
+    ): Bitmap? {
         val file = File(path)
         if (!file.exists()) return null
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val sample = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim, maxDim)
-        return BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+        val primaryConfig = if (preferRgb565) Bitmap.Config.RGB_565 else Bitmap.Config.ARGB_8888
+        return try {
+            BitmapFactory.decodeFile(
+                path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = primaryConfig
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            runCatching {
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sample * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            }.getOrNull()
+        }
     }
 
     fun optimizeImageForUploadBytes(
         path: String,
         maxDim: Int = 1024,
-        maxBytes: Int = 220_000
+        maxBytes: Int = 220_000,
+        preserveFormulaLegibility: Boolean = true
     ): OptimizedImagePayload? {
         val file = File(path)
         if (!file.exists()) return null
         val originalSize = file.length()
-        val bmp = loadScaledBitmap(path, maxDim) ?: return null
+        val effectiveMaxDim = if (preserveFormulaLegibility) maxDim.coerceAtLeast(1080) else maxDim
+        val bmp = loadScaledBitmap(path, effectiveMaxDim, preferRgb565 = true) ?: return null
         return try {
-            val scaled = if (bmp.width > maxDim || bmp.height > maxDim) {
-                val ratio = minOf(maxDim.toFloat() / bmp.width, maxDim.toFloat() / bmp.height)
+            val scaled = if (bmp.width > effectiveMaxDim || bmp.height > effectiveMaxDim) {
+                val ratio = minOf(effectiveMaxDim.toFloat() / bmp.width, effectiveMaxDim.toFloat() / bmp.height)
                 Bitmap.createScaledBitmap(
                     bmp,
                     (bmp.width * ratio).toInt().coerceAtLeast(1),
@@ -492,14 +569,14 @@ class DocumentProcessor(private val context: Context) {
                 )
             } else bmp
 
-            var quality = 80
+            var quality = if (preserveFormulaLegibility) 84 else 78
             var bytes = ByteArray(0)
-            while (quality >= 52) {
+            while (quality >= 50) {
                 val out = java.io.ByteArrayOutputStream()
                 scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
                 bytes = out.toByteArray()
                 if (bytes.size <= maxBytes) break
-                quality -= 12
+                quality -= 10
             }
             if (scaled !== bmp) scaled.recycle()
             OptimizedImagePayload(

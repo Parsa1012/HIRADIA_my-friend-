@@ -52,7 +52,7 @@ class GeminiRestClient {
                 keyId = "test",
                 modelName = modelName.trim(),
                 bodyJson = payload.toString(),
-                timeoutMs = 15_000
+                timeoutMs = 25_000
             )
             "OK ($modelName)"
         }
@@ -66,7 +66,7 @@ class GeminiRestClient {
         responseSchemaJson: JSONObject? = null,
         maxOutputTokens: Int = 8192,
         temperature: Double = 0.25,
-        timeoutMs: Int = 35_000,
+        timeoutMs: Int = 55_000,
         keyId: String = ""
     ): String = withContext(Dispatchers.IO) {
         val parts = JSONArray().apply {
@@ -120,7 +120,7 @@ class GeminiRestClient {
         modelName: String,
         promptText: String,
         referenceImage: InlineImage? = null,
-        timeoutMs: Int = 60_000,
+        timeoutMs: Int = 70_000,
         keyId: String = ""
     ): Bitmap = withContext(Dispatchers.IO) {
         val framedPrompt = "Generate a visual image file (do not reply with text only). $promptText"
@@ -236,7 +236,7 @@ class GeminiRestClient {
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
-            connectTimeout = 15_000
+            connectTimeout = 20_000
             readTimeout = timeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-goog-api-key", apiKey.trim())

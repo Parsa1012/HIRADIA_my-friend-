@@ -87,6 +87,7 @@ fun ApiKeyPoolSection(
     onAddKeys: (rawInput: String, label: String) -> Unit,
     onUpdateKey: (id: String, label: String, key: String, priority: Int) -> Unit,
     onMovePriority: (id: String, delta: Int) -> Unit,
+    onMoveKeyModelPriority: (id: String, modelId: String, delta: Int) -> Unit = { _, _, _ -> },
     onToggleKey: (id: String, enabled: Boolean) -> Unit,
     onRemoveKey: (id: String) -> Unit,
     onTestKey: (id: String) -> Unit,
@@ -98,7 +99,10 @@ fun ApiKeyPoolSection(
     val isFa = uiLanguage == UiLanguage.FA
     var newKeyInput by remember { mutableStateOf("") }
     var newLabelInput by remember { mutableStateOf("") }
-    var editingEntry by remember { mutableStateOf<ApiKeyEntry?>(null) }
+    var editingEntryId by remember { mutableStateOf<String?>(null) }
+    val editingEntry = remember(apiKeys, editingEntryId) {
+        editingEntryId?.let { id -> apiKeys.firstOrNull { it.id == id } }
+    }
 
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val hasCoolingOrQuotaKeys = apiKeys.any { it.isEnabled && (it.cooldownUntilMs > nowMs || it.quotaResetAtMs > nowMs) }
@@ -251,6 +255,7 @@ fun ApiKeyPoolSection(
                     apiKeys.forEachIndexed { idx, entry ->
                         ApiKeyItemCard(
                             entry = entry,
+                            activeModelName = activeModelName,
                             canMoveUp = idx > 0,
                             canMoveDown = idx < apiKeys.lastIndex,
                             nowMs = nowMs,
@@ -260,7 +265,7 @@ fun ApiKeyPoolSection(
                             onMoveDown = { onMovePriority(entry.id, 1) },
                             onToggle = { onToggleKey(entry.id, it) },
                             onTest = { onTestKey(entry.id) },
-                            onEdit = { editingEntry = entry },
+                            onEdit = { editingEntryId = entry.id },
                             onDelete = { onRemoveKey(entry.id) }
                         )
                     }
@@ -274,15 +279,16 @@ fun ApiKeyPoolSection(
         var editSecret by remember(entry.id) { mutableStateOf(entry.apiKey) }
         var editPriority by remember(entry.id) { mutableStateOf(entry.priority.toString()) }
         var revealSecret by remember(entry.id) { mutableStateOf(false) }
+        val keyChain = entry.effectiveModelChain(activeModelName)
 
-        Dialog(onDismissRequest = { editingEntry = null }) {
+        Dialog(onDismissRequest = { editingEntryId = null }) {
             Surface(
                 shape = RoundedCornerShape(20.dp),
                 color = MaterialTheme.colorScheme.surface,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(if (isFa) "ویرایش کلید و اولویت" else "Edit API Key & Priority", style = MaterialTheme.typography.titleMedium)
+                    Text(if (isFa) "ویرایش کلید، اولویت و زنجیره مدل" else "Edit Key, Priority & Model Chain", style = MaterialTheme.typography.titleMedium)
                     OutlinedTextField(
                         value = editLabel,
                         onValueChange = { editLabel = it },
@@ -314,8 +320,60 @@ fun ApiKeyPoolSection(
                         },
                         modifier = Modifier.fillMaxWidth()
                     )
+
+                    Text(
+                        text = if (isFa) "اولویت مدل‌های مستقل این کلید:" else "Per-key model fallback priority:",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        keyChain.forEachIndexed { mIdx, modelId ->
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "${mIdx + 1}.",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = modelId,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = { onMoveKeyModelPriority(entry.id, modelId, -1) },
+                                        enabled = mIdx > 0,
+                                        modifier = Modifier.size(48.dp).testTag("move_key_model_up_$mIdx")
+                                    ) {
+                                        Icon(Icons.Rounded.ArrowUpward, contentDescription = "Move model up", modifier = Modifier.size(16.dp))
+                                    }
+                                    IconButton(
+                                        onClick = { onMoveKeyModelPriority(entry.id, modelId, 1) },
+                                        enabled = mIdx < keyChain.lastIndex,
+                                        modifier = Modifier.size(48.dp).testTag("move_key_model_down_$mIdx")
+                                    ) {
+                                        Icon(Icons.Rounded.ArrowDownward, contentDescription = "Move model down", modifier = Modifier.size(16.dp))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     Row(horizontalArrangement = Arrangement.End, modifier = Modifier.fillMaxWidth()) {
-                        TextButton(onClick = { editingEntry = null }) {
+                        TextButton(onClick = { editingEntryId = null }) {
                             Text(strings.closeLabel)
                         }
                         Spacer(modifier = Modifier.width(8.dp))
@@ -323,7 +381,7 @@ fun ApiKeyPoolSection(
                             onClick = {
                                 val parsedPrio = editPriority.toIntOrNull()?.coerceIn(1, 99) ?: entry.priority
                                 onUpdateKey(entry.id, editLabel, editSecret, parsedPrio)
-                                editingEntry = null
+                                editingEntryId = null
                             },
                             enabled = editSecret.trim().length >= 16
                         ) {
@@ -336,9 +394,11 @@ fun ApiKeyPoolSection(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ApiKeyItemCard(
     entry: ApiKeyEntry,
+    activeModelName: String,
     canMoveUp: Boolean,
     canMoveDown: Boolean,
     nowMs: Long,
@@ -411,7 +471,7 @@ private fun ApiKeyItemCard(
                 val (badgeText, badgeColor) = when {
                     !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
                     effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
-                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر / خطای احراز هویت" else "Invalid / Auth Error") to ScientificError
+                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر / قرنطینه خودکار" else "Invalid / Quarantined") to ScientificError
                     effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "محدودیت سهمیه (429 / Quota • ${cooldownSec}s)" else "429 / Quota (${cooldownSec}s)") to ScientificWarning
                     effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "مدار باز (Cooldown • ${cooldownSec}s)" else "Circuit Open (${cooldownSec}s)") to ScientificWarning
                     effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال استفاده (${entry.inFlightCount.coerceAtLeast(1)}x)" else "In Use (${entry.inFlightCount.coerceAtLeast(1)}x)") to MaterialTheme.colorScheme.primary
@@ -427,6 +487,34 @@ private fun ApiKeyItemCard(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+
+            if (entry.isEnabled && effectiveStatus != ApiKeyStatus.INVALID) {
+                val curModel = entry.currentModelLabel(activeModelName)
+                val chain = entry.effectiveModelChain(activeModelName)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    StatusPill(
+                        text = if (isFa) "مدل فعال: $curModel" else "Model: $curModel",
+                        highlight = true
+                    )
+                    if (chain.size > 1 && entry.modelPriorityChain.isNotEmpty()) {
+                        StatusPill(
+                            text = if (isFa) "زنجیره مستقل (${chain.size})" else "Custom chain (${chain.size})"
+                        )
+                    }
+                    entry.modelCooldowns.forEach { (modelId, _) ->
+                        val rem = entry.remainingModelCooldownSec(modelId, nowMs)
+                        if (rem > 0L) {
+                            StatusPill(
+                                text = "$modelId (${rem}s)",
+                                warning = true
+                            )
+                        }
+                    }
+                }
             }
 
             Row(

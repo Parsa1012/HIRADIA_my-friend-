@@ -23,15 +23,20 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v4
+        with:
+          accept-android-sdk-licenses: true
+          packages: 'platform-tools platforms;android-36.1 build-tools;36.0.0'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Make Gradle wrapper executable
         run: chmod +x gradlew
 
-      - name: Ensure debug keystore exists (zero-secret build)
+      - name: Ensure debug keystore exists (zero-secret / zero-signing-key build)
         run: |
           if [ ! -f debug.keystore ]; then
             keytool -genkeypair -noprompt -keystore debug.keystore \
@@ -40,38 +45,39 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Installable APK (v1.0.8)
-        run: ./gradlew :app:assembleDebug --no-daemon
+      - name: Build Installable Debug APK (v1.0.9, no signing secrets required)
+        run: ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache
 
-      - name: Package v1.0.8 APK & Checksum
+      - name: Package v1.0.9 APK & Checksum
         run: |
           APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_SRC"
-          cp "$APK_SRC" "HIRADIA-v1.0.8.apk"
-          sha256sum "HIRADIA-v1.0.8.apk" > "HIRADIA-v1.0.8.apk.sha256"
+          cp "$APK_SRC" "HIRADIA-v1.0.9.apk"
+          sha256sum "HIRADIA-v1.0.9.apk" > "HIRADIA-v1.0.9.apk.sha256"
 
       - name: Run JVM Unit Tests
-        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon
+        run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon --no-configuration-cache
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HIRADIA-v1.0.8
+          name: HIRADIA-v1.0.9
+          retention-days: 30
           path: |
-            HIRADIA-v1.0.8.apk
-            HIRADIA-v1.0.8.apk.sha256
+            HIRADIA-v1.0.9.apk
+            HIRADIA-v1.0.9.apk.sha256
 
-      - name: Publish GitHub Release v1.0.8
+      - name: Publish GitHub Release v1.0.9
         if: github.event_name != 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view "v1.0.8" >/dev/null 2>&1; then
-            gh release create "v1.0.8" "HIRADIA-v1.0.8.apk" "HIRADIA-v1.0.8.apk.sha256" \
+          if ! gh release view "v1.0.9" >/dev/null 2>&1; then
+            gh release create "v1.0.9" "HIRADIA-v1.0.9.apk" "HIRADIA-v1.0.9.apk.sha256" \
               --target "${{ github.sha }}" \
-              --title "HIRADIA v1.0.8" \
+              --title "HIRADIA v1.0.9" \
               --notes-file RELEASE_NOTES.md
           else
-            gh release upload "v1.0.8" "HIRADIA-v1.0.8.apk" "HIRADIA-v1.0.8.apk.sha256" --clobber
+            gh release upload "v1.0.9" "HIRADIA-v1.0.9.apk" "HIRADIA-v1.0.9.apk.sha256" --clobber
           fi

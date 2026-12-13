@@ -349,6 +349,36 @@ fun SlideCanvasPreview(
                                         )
                                     }
                                 }
+                                if (slide.formulas.isNotEmpty()) {
+                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            slide.formulas.take(3).forEach { formula ->
+                                                val cleanFormula = formula.trim()
+                                                if (cleanFormula.isNotEmpty()) {
+                                                    Surface(
+                                                        color = accentColor.copy(alpha = 0.14f),
+                                                        border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.45f)),
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Text(
+                                                            text = cleanFormula,
+                                                            color = titleColor,
+                                                            fontSize = (8.7f * slide.textScale).sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                                 if (slide.tableHeaders.isNotEmpty()) {
                                     Surface(
                                         color = titleColor.copy(alpha = 0.07f),

@@ -50,6 +50,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.yield
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
@@ -61,9 +62,9 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
-private const val PRIMARY_TIMEOUT_MS = 38_000L
-private const val FALLBACK_TIMEOUT_MS = 48_000L
-private const val IMAGE_TIMEOUT_MS = 60_000L
+private const val PRIMARY_TIMEOUT_MS = 52_000L
+private const val FALLBACK_TIMEOUT_MS = 60_000L
+private const val IMAGE_TIMEOUT_MS = 75_000L
 
 class RecoverableAnalysisException(
     val userMessage: String,
@@ -110,7 +111,11 @@ class ScientificAiEngine(
     private val apiKeyPool: ApiKeyPoolManager,
     private val restClient: GeminiRestClient = GeminiRestClient(),
     val eventLogger: AiEventLogger = AiEventLogger(),
-    val circuitBreaker: AiCircuitBreaker = AiCircuitBreaker(eventLogger = eventLogger),
+    val circuitBreaker: AiCircuitBreaker = AiCircuitBreaker(
+        failureThreshold = 6,
+        openDurationMs = 12_000L,
+        eventLogger = eventLogger
+    ),
     val requestQueue: StaggeredRequestQueue = StaggeredRequestQueue(eventLogger = eventLogger)
 ) {
     private val transientHttpRegex = Regex("\\b(?:429|503|504)\\b")
@@ -125,7 +130,8 @@ class ScientificAiEngine(
         val index: Int,
         val label: String,
         val promptText: String,
-        val imagePaths: List<String> = emptyList()
+        val imagePaths: List<String> = emptyList(),
+        val containsDenseVisuals: Boolean = false
     )
 
     private data class SlideBatchSpec(
@@ -260,17 +266,13 @@ class ScientificAiEngine(
         block: suspend (apiKey: String, keyId: String, modelName: String, timeoutMs: Int) -> T
     ): T {
         val cfg = apiKeyPool.executionConfig.value
-        val modelChain = if (useTextModelChain) {
-            GeminiModelCatalog.fallbackChainFor(cfg.primaryModel)
-        } else {
-            listOf(cfg.primaryModel)
-        }
-        var modelIdx = 0
-        val triedKeysInRound = mutableSetOf<String>()
+        val triedModelsByKey = mutableMapOf<String, MutableSet<String>>()
+        val exhaustedKeyIds = mutableSetOf<String>()
         var lastException: Exception? = null
         val enabledCount = apiKeyPool.currentSummary().enabledCount.coerceAtLeast(1)
-        val maxAttempts = (enabledCount * modelChain.size * 2).coerceIn(4, 18)
-        val effectiveTimeoutMs = maxOf(cfg.requestTimeoutMs, minTimeoutMs).coerceIn(15_000, 90_000)
+        val maxChainLen = GeminiModelCatalog.supportedTextModels.size.coerceAtLeast(2)
+        val maxAttempts = (enabledCount * maxChainLen * 2).coerceIn(6, 24)
+        val effectiveTimeoutMs = maxOf(cfg.requestTimeoutMs, minTimeoutMs).coerceIn(20_000, 120_000)
 
         for (attempt in 1..maxAttempts) {
             currentCoroutineContext().ensureActive()
@@ -286,42 +288,51 @@ class ScientificAiEngine(
                 )
             }
 
-            var keyEntry = apiKeyPool.acquireKey(
-                excludedIds = triedKeysInRound,
-                mode = cfg.keySelectionMode,
-                preferIdleKeys = preferIdleKeys
-            )
+            var acquired = if (useTextModelChain) {
+                apiKeyPool.acquireKeyAndModel(
+                    excludedIds = exhaustedKeyIds,
+                    excludedModelsByKey = triedModelsByKey,
+                    mode = cfg.keySelectionMode,
+                    preferIdleKeys = preferIdleKeys,
+                    defaultPrimary = cfg.primaryModel
+                )
+            } else {
+                apiKeyPool.acquireKey(
+                    excludedIds = exhaustedKeyIds,
+                    mode = cfg.keySelectionMode,
+                    preferIdleKeys = preferIdleKeys
+                )?.let { it to cfg.primaryModel }
+            }
 
-            if (keyEntry == null) {
-                if (modelIdx + 1 < modelChain.size && triedKeysInRound.isNotEmpty()) {
-                    modelIdx++
-                    triedKeysInRound.clear()
-                    val nextModel = modelChain[modelIdx]
+            if (acquired == null && triedModelsByKey.isNotEmpty()) {
+                triedModelsByKey.clear()
+                exhaustedKeyIds.clear()
+                val waitMs = apiKeyPool.earliestCooldownRemainingMs()
+                if (waitMs in 1L..16_000L) {
+                    val waitSec = ((waitMs + 999L) / 1000L)
                     eventLogger.log(
-                        AiEventSeverity.INFO,
-                        "ModelRouter",
-                        "سوییچ به مدل جایگزین معتبر: $nextModel",
+                        AiEventSeverity.WARN,
+                        "KeyPool",
+                        "همه کلیدها موقتاً در خنک‌سازی هستند؛ انتظار ${waitSec}s...",
                         onLiveLine = onLog
                     )
-                    keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode, preferIdleKeys = preferIdleKeys)
+                    delay(waitMs + 250L)
+                }
+                acquired = if (useTextModelChain) {
+                    apiKeyPool.acquireKeyAndModel(
+                        mode = cfg.keySelectionMode,
+                        preferIdleKeys = preferIdleKeys,
+                        defaultPrimary = cfg.primaryModel
+                    )
                 } else {
-                    val waitMs = apiKeyPool.earliestCooldownRemainingMs()
-                    if (waitMs in 1L..15_000L) {
-                        val waitSec = ((waitMs + 999L) / 1000L)
-                        eventLogger.log(
-                            AiEventSeverity.WARN,
-                            "KeyPool",
-                            "همه کلیدها در خنک‌سازی یا پایان سهمیه هستند؛ انتظار ${waitSec}s...",
-                            onLiveLine = onLog
-                        )
-                        delay(waitMs + 250L)
-                        triedKeysInRound.clear()
-                        keyEntry = apiKeyPool.acquireKey(mode = cfg.keySelectionMode, preferIdleKeys = preferIdleKeys)
-                    }
+                    apiKeyPool.acquireKey(
+                        mode = cfg.keySelectionMode,
+                        preferIdleKeys = preferIdleKeys
+                    )?.let { it to cfg.primaryModel }
                 }
             }
 
-            if (keyEntry == null) {
+            if (acquired == null) {
                 val summary = apiKeyPool.currentSummary()
                 if (summary.invalidCount >= summary.enabledCount && summary.enabledCount > 0) {
                     val authEx = KeyAuthenticationException("pool", 401, "همه کلیدهای فعال نامعتبر هستند.")
@@ -339,6 +350,9 @@ class ScientificAiEngine(
                 )
             }
 
+            val keyEntry = acquired.first
+            val modelForCall = acquired.second
+
             if (keyEntry.quotaUsagePercent() >= 100) {
                 eventLogger.log(
                     AiEventSeverity.INFO,
@@ -348,19 +362,22 @@ class ScientificAiEngine(
                 )
             }
 
-            val modelForCall = modelChain[modelIdx]
             onKeyAssigned("${keyEntry.label} (${keyEntry.maskedKey()})", modelForCall)
 
             var keySettled = false
             try {
                 requestQueue.awaitTurn(
                     minSpacingMs = cfg.requestSpacingMs,
-                    label = "$requestLabel • ${keyEntry.label}",
+                    label = "$requestLabel • ${keyEntry.label} [$modelForCall]",
                     onLiveLine = onLog
                 )
 
                 val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, effectiveTimeoutMs)
-                apiKeyPool.markSuccess(keyEntry.id)
+                if (useTextModelChain) {
+                    apiKeyPool.markSuccessForModel(keyEntry.id, modelForCall)
+                } else {
+                    apiKeyPool.markSuccess(keyEntry.id)
+                }
                 keySettled = true
                 circuitBreaker.recordSuccess { line -> onLog(line) }
                 return result
@@ -369,15 +386,32 @@ class ScientificAiEngine(
             } catch (e: QuotaExhaustedException) {
                 lastException = e
                 onRetry()
-                apiKeyPool.markQuotaExhausted(keyEntry.id, e.resetDelayMs, e.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, e.resetDelayMs, e.userMessageFa, isQuotaLimit = false)
+                } else {
+                    apiKeyPool.markQuotaExhausted(keyEntry.id, e.resetDelayMs, e.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(e) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
-                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                val summaryAfter = apiKeyPool.currentSummary()
+                if (summaryAfter.readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                }
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(
+                    attempt = if (hasSameKeyFallback) 1 else attempt,
+                    baseDelayMs = if (hasSameKeyFallback) 700L else cfg.retryBaseDelayMs,
+                    maxDelayMs = 12_000L
+                )
                 eventLogger.log(
                     AiEventSeverity.WARN,
                     "QuotaTracker",
-                    "${keyEntry.label}: سهمیه پر شد ← خروج فوری از چرخه و انتظار ${retryWaitMs / 1000.0}s پیش از کلید سالم بعدی",
+                    if (hasSameKeyFallback) {
+                        "${keyEntry.label}: سهمیه $modelForCall پر شد ← سوییچ خودکار روی مدل جایگزین همین کلید"
+                    } else {
+                        "${keyEntry.label}: سهمیه پر شد ← انتقال به کلید سالم بعدی پس از ${retryWaitMs / 1000.0}s"
+                    },
                     e,
                     onLog
                 )
@@ -385,15 +419,31 @@ class ScientificAiEngine(
             } catch (e: RateLimitException) {
                 lastException = e
                 onRetry()
-                apiKeyPool.markCooldown(keyEntry.id, e.retryAfterMs, e.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, e.retryAfterMs, e.userMessageFa, isQuotaLimit = false)
+                } else {
+                    apiKeyPool.markCooldown(keyEntry.id, e.retryAfterMs, e.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(e) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
-                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 14_000L)
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                }
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(
+                    attempt = if (hasSameKeyFallback) 1 else attempt,
+                    baseDelayMs = if (hasSameKeyFallback) 800L else cfg.retryBaseDelayMs,
+                    maxDelayMs = 14_000L
+                )
                 eventLogger.log(
                     AiEventSeverity.WARN,
                     "RateLimit",
-                    "${keyEntry.label} (اولویت ${keyEntry.priority}): 429 ← خنک‌سازی ${e.retryAfterMs / 1000}s و مکث بازگشتی ${retryWaitMs / 1000.0}s پیش از کلید بعدی",
+                    if (hasSameKeyFallback) {
+                        "${keyEntry.label}: 429 روی $modelForCall ← سوییچ به مدل جایگزین در همین کلید"
+                    } else {
+                        "${keyEntry.label} (اولویت ${keyEntry.priority}): 429 ← خنک‌سازی ${e.retryAfterMs / 1000}s و انتقال به کلید بعدی"
+                    },
                     e,
                     onLog
                 )
@@ -403,13 +453,15 @@ class ScientificAiEngine(
                 onRetry()
                 apiKeyPool.markInvalid(keyEntry.id, e.userMessageFa)
                 keySettled = true
-                circuitBreaker.recordFailure(e) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
-                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
+                exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0) {
+                    circuitBreaker.recordFailure(e) { line -> onLog(line) }
+                }
+                val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(1, 700L, maxDelayMs = 4_000L)
                 eventLogger.log(
                     AiEventSeverity.ERROR,
                     "Auth",
-                    "${keyEntry.label} (${keyEntry.maskedKey()}): نامعتبر (${e.statusCode}) ← انتقال به کلید سالم پس از ${retryWaitMs / 1000.0}s",
+                    "${keyEntry.label} (${keyEntry.maskedKey()}): نامعتبر (${e.statusCode}) ← قرنطینه خودکار و انتقال به کلید سالم",
                     e,
                     onLog
                 )
@@ -417,14 +469,21 @@ class ScientificAiEngine(
             } catch (e: ModelNotFoundException) {
                 lastException = e
                 onRetry()
-                if (useTextModelChain && modelIdx + 1 < modelChain.size) {
-                    val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, 1_000L, maxDelayMs = 6_000L)
-                    modelIdx++
-                    triedKeysInRound.clear()
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 120_000L, e.userMessageFa)
+                } else {
+                    apiKeyPool.releaseKey(keyEntry.id)
+                    false
+                }
+                keySettled = true
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (useTextModelChain && (hasSameKeyFallback || apiKeyPool.currentSummary().readyCount > 0)) {
+                    val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(1, 600L, maxDelayMs = 3_000L)
                     eventLogger.log(
                         AiEventSeverity.WARN,
                         "ModelRouter",
-                        "مدل $modelForCall یافت نشد (404) ← سوییچ به ${modelChain[modelIdx]} پس از ${retryWaitMs / 1000.0}s",
+                        "مدل $modelForCall روی ${keyEntry.label} در دسترس نیست (404) ← سوییچ به مدل/کلید بعدی",
                         e,
                         onLog
                     )
@@ -436,17 +495,24 @@ class ScientificAiEngine(
             } catch (e: InvalidRequestException) {
                 lastException = e
                 onRetry()
-                if (useTextModelChain && modelIdx + 1 < modelChain.size) {
-                    modelIdx++
-                    triedKeysInRound.clear()
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 90_000L, e.userMessageFa)
+                } else {
+                    apiKeyPool.releaseKey(keyEntry.id)
+                    false
+                }
+                keySettled = true
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (useTextModelChain && (hasSameKeyFallback || apiKeyPool.currentSummary().readyCount > 0)) {
                     eventLogger.log(
                         AiEventSeverity.WARN,
                         "ModelRouter",
-                        "مدل $modelForCall درخواست را نپذیرفت (400) ← سوییچ به ${modelChain[modelIdx]}",
+                        "مدل $modelForCall درخواست را نپذیرفت (400) ← سوییچ روی ${keyEntry.label} یا کلید بعدی",
                         e,
                         onLog
                     )
-                    delay(800L)
+                    delay(650L)
                 } else {
                     eventLogger.log(AiEventSeverity.ERROR, "ModelRouter", e.userMessageFa, e, onLog)
                     throw e
@@ -458,19 +524,23 @@ class ScientificAiEngine(
             } catch (e: UpstreamServerException) {
                 lastException = e
                 onRetry()
-                apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain && cfg.switchModelOnTransientError) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 18_000L, e.userMessageFa)
+                } else {
+                    apiKeyPool.markCooldown(keyEntry.id, 15_000L, e.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(e) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
-                if ((cfg.switchModelOnTransientError || triedKeysInRound.size >= enabledCount) && modelIdx + 1 < modelChain.size) {
-                    modelIdx++
-                    if (triedKeysInRound.size >= enabledCount) triedKeysInRound.clear()
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
                 eventLogger.log(
                     AiEventSeverity.ERROR,
                     "UpstreamServer",
-                    "خطای سرور ${e.statusCode} در ${keyEntry.label} ← مکث ${retryWaitMs / 1000.0}s و چرخش به کلید/مدل سالم بعدی",
+                    "خطای سرور ${e.statusCode} روی ${keyEntry.label} ($modelForCall) ← مکث ${retryWaitMs / 1000.0}s و چرخش",
                     e,
                     onLog
                 )
@@ -478,18 +548,23 @@ class ScientificAiEngine(
             } catch (e: NetworkTimeoutException) {
                 lastException = e
                 onRetry()
-                apiKeyPool.markCooldown(keyEntry.id, 18_000L, e.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain && cfg.switchModelOnTransientError) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 18_000L, e.userMessageFa)
+                } else {
+                    apiKeyPool.markCooldown(keyEntry.id, 18_000L, e.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(e) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
-                if (cfg.switchModelOnTransientError && modelIdx + 1 < modelChain.size) {
-                    modelIdx++
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(e) { line -> onLog(line) }
                 }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
                 eventLogger.log(
                     AiEventSeverity.WARN,
                     "Timeout",
-                    "Timeout روی ${keyEntry.label} ← انتظار نمایی ${retryWaitMs / 1000.0}s و انتقال به کلید سالم",
+                    "Timeout روی ${keyEntry.label} ($modelForCall) ← انتظار نمایی ${retryWaitMs / 1000.0}s و چرخش",
                     e,
                     onLog
                 )
@@ -508,10 +583,18 @@ class ScientificAiEngine(
                 val timeoutEx = NetworkTimeoutException(effectiveTimeoutMs, e.localizedMessage ?: "Socket timeout", e)
                 lastException = timeoutEx
                 onRetry()
-                apiKeyPool.markCooldown(keyEntry.id, 18_000L, timeoutEx.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain && cfg.switchModelOnTransientError) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 18_000L, timeoutEx.userMessageFa)
+                } else {
+                    apiKeyPool.markCooldown(keyEntry.id, 18_000L, timeoutEx.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(timeoutEx) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(timeoutEx) { line -> onLog(line) }
+                }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 15_000L)
                 eventLogger.log(AiEventSeverity.WARN, "Timeout", timeoutEx.userMessageFa, timeoutEx, onLog)
                 delay(retryWaitMs)
@@ -532,8 +615,10 @@ class ScientificAiEngine(
                 onRetry()
                 apiKeyPool.markCooldown(keyEntry.id, 12_000L, ioEx.userMessageFa)
                 keySettled = true
-                circuitBreaker.recordFailure(ioEx) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
+                exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0) {
+                    circuitBreaker.recordFailure(ioEx) { line -> onLog(line) }
+                }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 12_000L)
                 eventLogger.log(AiEventSeverity.WARN, "NetworkIO", ioEx.userMessageFa, ioEx, onLog)
                 delay(retryWaitMs)
@@ -541,10 +626,18 @@ class ScientificAiEngine(
                 lastException = e
                 onRetry()
                 val wrapped = UpstreamServerException(500, sanitizeSensitiveMessage(e.localizedMessage, 140).ifBlank { "Unexpected error" }, e)
-                apiKeyPool.markCooldown(keyEntry.id, 10_000L, wrapped.userMessageFa)
+                triedModelsByKey.getOrPut(keyEntry.id) { mutableSetOf() }.add(modelForCall)
+                val hasSameKeyFallback = if (useTextModelChain) {
+                    apiKeyPool.markModelFailure(keyEntry.id, modelForCall, 12_000L, wrapped.userMessageFa)
+                } else {
+                    apiKeyPool.markCooldown(keyEntry.id, 10_000L, wrapped.userMessageFa)
+                    false
+                }
                 keySettled = true
-                circuitBreaker.recordFailure(wrapped) { line -> onLog(line) }
-                triedKeysInRound += keyEntry.id
+                if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
+                if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
+                    circuitBreaker.recordFailure(wrapped) { line -> onLog(line) }
+                }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(attempt, cfg.retryBaseDelayMs, maxDelayMs = 10_000L)
                 eventLogger.log(AiEventSeverity.ERROR, "Engine", wrapped.userMessageFa, e, onLog)
                 delay(retryWaitMs)
@@ -688,11 +781,20 @@ class ScientificAiEngine(
                                 try {
                                     if (unit.imagePaths.isNotEmpty()) {
                                         if (usingPool) {
+                                            val targetMaxDim = when {
+                                                unit.containsDenseVisuals -> if (multiImage) 1280 else 1440
+                                                else -> if (multiImage) 1120 else 1280
+                                            }
+                                            val targetMaxBytes = when {
+                                                unit.containsDenseVisuals -> if (multiImage) 280_000 else 380_000
+                                                else -> if (multiImage) 195_000 else 280_000
+                                            }
                                             unit.imagePaths.forEach { path ->
                                                 val opt = documentProcessor.optimizeImageForUploadBytes(
-                                                    path,
-                                                    maxDim = if (multiImage) 1240 else 1440,
-                                                    maxBytes = if (multiImage) 240_000 else 360_000
+                                                    path = path,
+                                                    maxDim = targetMaxDim,
+                                                    maxBytes = targetMaxBytes,
+                                                    preserveFormulaLegibility = unit.containsDenseVisuals || !multiImage
                                                 )
                                                 if (opt != null) {
                                                     inlineImages += GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
@@ -700,7 +802,7 @@ class ScientificAiEngine(
                                             }
                                         } else {
                                             unit.imagePaths.take(2).forEach { path ->
-                                                documentProcessor.loadScaledBitmap(path, 1150)?.let { fbBitmaps += it }
+                                                documentProcessor.loadScaledBitmap(path, 1150, preferRgb565 = true)?.let { fbBitmaps += it }
                                             }
                                         }
                                     }
@@ -731,7 +833,11 @@ class ScientificAiEngine(
                                         firebaseSchema = AiSchemasAndParsers.outlineSchema,
                                         requestLabel = unit.label,
                                         preferIdleKeys = concurrency > 1,
-                                        minTimeoutMs = if (multiImage) 42_000 else 34_000,
+                                        minTimeoutMs = when {
+                                            unit.containsDenseVisuals -> 54_000
+                                            multiImage -> 48_000
+                                            else -> 42_000
+                                        },
                                         temperature = 0.15,
                                         onKeyAssigned = { keyLabel, modelUsed ->
                                             latestKeyLabel.set(keyLabel)
@@ -846,7 +952,7 @@ class ScientificAiEngine(
         merged
     }
 
-    private fun buildAnalysisUnits(
+    private suspend fun buildAnalysisUnits(
         docs: List<UploadedDocItem>,
         settings: ProjectSettings,
         preset: EnginePreset?
@@ -878,7 +984,7 @@ class ScientificAiEngine(
             appendLine("   - 'subtitle': a sharp 1-2 sentence thesis/takeaway explaining WHY this topic matters and its core conclusion or clinical/experimental insight.")
             appendLine("   - 'keyConcepts': 3-6 substantive analytical insights (format as 'Concept: crisp mechanism/distinction/quantitative takeaway', preserving exact numbers, units, and experimental thresholds).")
             appendLine("   - 'processes': ordered cause-and-effect steps if a pathway, method, lifecycle, or derivation appears.")
-            appendLine("   - 'equationsOrTables': exact chemical/math formulas, experimental comparisons, or tabular variables observed.")
+            appendLine("   - 'equationsOrTables': exact chemical/math formulas, experimental comparisons, or tabular variables observed. Format formulas using clean readable Unicode math symbols (e.g., ΔG = ΔH - T·ΔS, CO₂ + H₂O ⇌ H₂CO₃, E = mc², α, β, ≤, ≥, →) — avoid raw broken LaTeX markup.")
             appendLine("   - 'visualCue': concrete description of any chart, schematic, micrograph, or anatomical diagram on those pages (axes, labels, arrows, visual structure).")
             appendLine("   - 'pageRef': accurate page range (e.g., '3-4').")
             appendLine("2. Extract measurable learning outcomes in 'learningObjectives[]' and key bibliography/source markers in 'sourceReferences[]'.")
@@ -889,7 +995,7 @@ class ScientificAiEngine(
             appendLine("7. Language: $langGuide")
         }
 
-        val pagesPerUnit = when {
+        val baseMaxPagesPerUnit = when {
             !apiKeyPool.hasAnyEnabledKey() -> 1
             preset == EnginePreset.HIGH_SPEED -> 3
             else -> 2
@@ -901,17 +1007,44 @@ class ScientificAiEngine(
         docs.forEach { doc ->
             if (doc.pageImagePaths.isNotEmpty() && (apiKeyPool.hasAnyEnabledKey() || doc.format == DocFormat.PDF)) {
                 val pages = doc.pageImagePaths.take(DocumentProcessor.MAX_PDF_RENDER_PAGES)
-                val grouped = pages.chunked(pagesPerUnit)
-                var pageCursor = 1
-                grouped.forEach { imgGroup ->
+                var idx = 0
+                while (idx < pages.size) {
+                    currentCoroutineContext().ensureActive()
+                    val firstPath = pages[idx]
+                    val firstHeavy = documentProcessor.estimatePageHeavinessScore(firstPath)
+                    val isHeavyPage = firstHeavy >= 0.56f
+                    val desiredCount = when {
+                        baseMaxPagesPerUnit == 1 -> 1
+                        isHeavyPage -> if (preset == EnginePreset.HIGH_SPEED) 2 else 1
+                        else -> baseMaxPagesPerUnit
+                    }
+                    val groupPaths = mutableListOf<String>()
+                    var groupContainsDense = isHeavyPage
+                    for (offset in 0 until desiredCount) {
+                        val candidateIdx = idx + offset
+                        if (candidateIdx >= pages.size) break
+                        val candidatePath = pages[candidateIdx]
+                        if (offset > 0) {
+                            val nextScore = documentProcessor.estimatePageHeavinessScore(candidatePath)
+                            if (nextScore >= 0.62f) {
+                                groupContainsDense = true
+                                break
+                            }
+                        }
+                        groupPaths += candidatePath
+                    }
+
                     unitCounter++
-                    val startPage = pageCursor
-                    val endPage = pageCursor + imgGroup.size - 1
-                    pageCursor = endPage + 1
+                    val startPage = idx + 1
+                    val endPage = idx + groupPaths.size
+                    idx += groupPaths.size
                     val rangeLabel = if (startPage == endPage) "ص $startPage" else "ص $startPage-$endPage"
                     val prompt = buildString {
                         appendLine(rulesHeader)
                         appendLine("Analyze pages $startPage..$endPage of ${doc.pageCount} from '${doc.name}' (${doc.format.label}) together as a continuous scientific segment.")
+                        if (groupContainsDense) {
+                            appendLine("NOTE: These pages contain dense formulas, diagrams, or lecture slides — extract EVERY equation/reaction cleanly into 'equationsOrTables' and EVERY figure insight into 'visualCue'/'keyConcepts'.")
+                        }
                         if (doc.format.label != "PDF" && doc.extractedText.isNotBlank()) {
                             appendLine("Text excerpt:\n${doc.extractedText.take(4500)}")
                         }
@@ -921,14 +1054,18 @@ class ScientificAiEngine(
                         index = unitCounter,
                         label = "${doc.name.take(14)} • $rangeLabel",
                         promptText = prompt,
-                        imagePaths = imgGroup
+                        imagePaths = groupPaths,
+                        containsDenseVisuals = groupContainsDense
                     )
+                    if (unitCounter % 3 == 0) yield()
                 }
             } else {
+                val rawText = doc.extractedText.ifBlank { "Document ${doc.name}" }
+                val denseFormulaOrTableDoc = Regex("[=→⇌Δ∑∫√]").containsMatchIn(rawText) || rawText.count { it == '|' } > 12
                 val chunks = splitTextOnParagraphs(
-                    text = doc.extractedText.ifBlank { "Document ${doc.name}" },
-                    maxChunkChars = 9_500,
-                    maxChunks = 24
+                    text = rawText,
+                    maxChunkChars = if (denseFormulaOrTableDoc) 6_500 else 9_500,
+                    maxChunks = 28
                 )
                 chunks.forEachIndexed { cIdx, chunk ->
                     unitCounter++
@@ -942,7 +1079,8 @@ class ScientificAiEngine(
                         index = unitCounter,
                         label = "${doc.name.take(14)} • بخش ${cIdx + 1}/${chunks.size}",
                         promptText = prompt,
-                        imagePaths = if (cIdx == 0) doc.pageImagePaths.take(1) else emptyList()
+                        imagePaths = if (cIdx == 0) doc.pageImagePaths.take(1) else emptyList(),
+                        containsDenseVisuals = denseFormulaOrTableDoc
                     )
                 }
             }
@@ -1018,6 +1156,8 @@ class ScientificAiEngine(
         outline: ScientificOutline,
         settings: ProjectSettings,
         docs: List<UploadedDocItem>,
+        projectId: String = "",
+        checkpointStore: AnalysisCheckpointStore? = null,
         sectionIdsFilter: Set<String>? = null,
         forceRefresh: Boolean = false,
         onProgress: (SlideGenerationProgress) -> Unit = {},
@@ -1034,6 +1174,9 @@ class ScientificAiEngine(
         }
 
         val cacheKey = computeDeckCacheKey(outline, settings, docs)
+        if (forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
+            checkpointStore.clearSlideCheckpoint(projectId)
+        }
         if (!forceRefresh && sectionIdsFilter == null) {
             deckCache[cacheKey]?.let { cachedSlides ->
                 onProgress(
@@ -1081,90 +1224,127 @@ class ScientificAiEngine(
         }
 
         val usingPool = apiKeyPool.hasAnyEnabledKey()
+        val batchResults = sortedMapOf<Int, List<SlideItem>>()
+        val sourceImages = docs.flatMap { it.pageImagePaths }
+        val slideCkptSig = checkpointStore?.computeDeckSignature(outline, settings).orEmpty()
+
+        if (!forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
+            checkpointStore.loadSlideCheckpoint(projectId, slideCkptSig)?.let { ckpt ->
+                if (ckpt.totalBatches == batches.size) {
+                    batchResults.putAll(ckpt.completedBatches)
+                }
+            }
+        }
+
+        val pendingBatches = batches.filter { it.batchIndex !in batchResults.keys }
         val concurrency = if (usingPool) {
-            apiKeyPool.activeConcurrencyLimit().coerceIn(1, batches.size.coerceAtLeast(1))
+            apiKeyPool.activeConcurrencyLimit().coerceIn(1, pendingBatches.size.coerceAtLeast(1))
         } else 1
         val semaphore = Semaphore(concurrency)
-        val batchResults = sortedMapOf<Int, List<SlideItem>>()
         val failedSectionIds = mutableListOf<String>()
         val failedSectionTitles = mutableListOf<String>()
         val failureReasons = mutableListOf<String>()
         val mergeMutex = Mutex()
-        val completedBatches = AtomicInteger(0)
-        val sourceImages = docs.flatMap { it.pageImagePaths }
+        val completedBatches = AtomicInteger(batchResults.size)
 
-        onProgress(
-            SlideGenerationProgress(
-                stageFa = "در حال بازنویسی علمی و ساخت اسلایدها (${batches.size} بسته موازی)...",
-                stageEn = "Rewriting scientific content across ${batches.size} batch(es)...",
-                completedBatches = 0,
-                totalBatches = batches.size,
-                generatedSlidesCount = 0
+        if (batchResults.isNotEmpty()) {
+            val resumedSlides = attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
+            onProgress(
+                SlideGenerationProgress(
+                    stageFa = "بازیابی ${batchResults.size} بسته از ${batches.size} از Checkpoint؛ ادامه از بسته ${batchResults.size + 1}...",
+                    stageEn = "Resumed ${batchResults.size}/${batches.size} batches from checkpoint",
+                    completedBatches = batchResults.size,
+                    totalBatches = batches.size,
+                    generatedSlidesCount = resumedSlides.size
+                )
             )
-        )
+            onBatchSlidesReady(resumedSlides, batchResults.size, batches.size)
+        } else {
+            onProgress(
+                SlideGenerationProgress(
+                    stageFa = "در حال بازنویسی علمی و ساخت اسلایدها (${batches.size} بسته موازی)...",
+                    stageEn = "Rewriting scientific content across ${batches.size} batch(es)...",
+                    completedBatches = 0,
+                    totalBatches = batches.size,
+                    generatedSlidesCount = 0
+                )
+            )
+        }
 
-        coroutineScope {
-            batches.map { batch ->
-                async(Dispatchers.IO) {
-                    semaphore.withPermit {
-                        currentCoroutineContext().ensureActive()
-                        val promptText = buildSlideBatchPrompt(outline, settings, batch, batches.size)
-                        try {
-                            val jsonStr = executeJsonWithPoolOrFirebase(
-                                promptText = promptText,
-                                restSchema = AiSchemasAndParsers.restDeckSchema(),
-                                firebaseSchema = AiSchemasAndParsers.deckSchema,
-                                requestLabel = "Slides ${batch.batchIndex + 1}/${batches.size}",
-                                preferIdleKeys = concurrency > 1,
-                                minTimeoutMs = 48_000,
-                                temperature = 0.35,
-                                onLog = { msg ->
-                                    eventLogger.log(AiEventSeverity.INFO, "SlideBuilder", msg)
-                                }
-                            )
-                            if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
-                            val parsedSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
-                            if (parsedSlides.isEmpty()) error("خروجی اسلاید قابل خواندن نبود.")
-
-                            val orderedSoFar = mergeMutex.withLock {
-                                batchResults[batch.batchIndex] = parsedSlides
-                                attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
-                            }
-                            val doneCount = completedBatches.incrementAndGet()
-                            onProgress(
-                                SlideGenerationProgress(
-                                    stageFa = "بسته ${doneCount} از ${batches.size} آماده شد (${orderedSoFar.size} اسلاید در استودیو)",
-                                    stageEn = "Batch $doneCount/${batches.size} ready (${orderedSoFar.size} slides)",
-                                    completedBatches = doneCount,
-                                    totalBatches = batches.size,
-                                    generatedSlidesCount = orderedSoFar.size
+        if (pendingBatches.isNotEmpty()) {
+            coroutineScope {
+                pendingBatches.map { batch ->
+                    async(Dispatchers.IO) {
+                        semaphore.withPermit {
+                            currentCoroutineContext().ensureActive()
+                            val promptText = buildSlideBatchPrompt(outline, settings, batch, batches.size)
+                            try {
+                                val jsonStr = executeJsonWithPoolOrFirebase(
+                                    promptText = promptText,
+                                    restSchema = AiSchemasAndParsers.restDeckSchema(),
+                                    firebaseSchema = AiSchemasAndParsers.deckSchema,
+                                    requestLabel = "Slides ${batch.batchIndex + 1}/${batches.size}",
+                                    preferIdleKeys = concurrency > 1,
+                                    minTimeoutMs = 54_000,
+                                    temperature = 0.35,
+                                    onLog = { msg ->
+                                        eventLogger.log(AiEventSeverity.INFO, "SlideBuilder", msg)
+                                    }
                                 )
-                            )
-                            onBatchSlidesReady(orderedSoFar, doneCount, batches.size)
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            val cleanErr = sanitizeSensitiveMessage(
-                                (e as? RecoverableAnalysisException)?.userMessage ?: e.localizedMessage,
-                                150
-                            ).ifBlank { "خطا در بازنویسی این بخش" }
-                            eventLogger.log(
-                                AiEventSeverity.ERROR,
-                                "SlideBuilder",
-                                "بسته اسلاید ${batch.batchIndex + 1} با خطا مواجه شد: $cleanErr",
-                                e
-                            )
-                            mergeMutex.withLock {
-                                batch.sections.forEach { sec ->
-                                    failedSectionIds += sec.id
-                                    failedSectionTitles += sec.title
+                                if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
+                                val parsedSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
+                                if (parsedSlides.isEmpty()) error("خروجی اسلاید قابل خواندن نبود.")
+
+                                val orderedSoFar = mergeMutex.withLock {
+                                    batchResults[batch.batchIndex] = parsedSlides
+                                    if (sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
+                                        checkpointStore.saveSlideCheckpoint(
+                                            SlideCheckpointData(
+                                                projectId = projectId,
+                                                signature = slideCkptSig,
+                                                totalBatches = batches.size,
+                                                completedBatches = batchResults.toMap()
+                                            )
+                                        )
+                                    }
+                                    attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
                                 }
-                                failureReasons += cleanErr
+                                val doneCount = completedBatches.incrementAndGet()
+                                onProgress(
+                                    SlideGenerationProgress(
+                                        stageFa = "بسته ${doneCount} از ${batches.size} آماده شد (${orderedSoFar.size} اسلاید در استودیو)",
+                                        stageEn = "Batch $doneCount/${batches.size} ready (${orderedSoFar.size} slides)",
+                                        completedBatches = doneCount,
+                                        totalBatches = batches.size,
+                                        generatedSlidesCount = orderedSoFar.size
+                                    )
+                                )
+                                onBatchSlidesReady(orderedSoFar, doneCount, batches.size)
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (e: Exception) {
+                                val cleanErr = sanitizeSensitiveMessage(
+                                    (e as? RecoverableAnalysisException)?.userMessage ?: e.localizedMessage,
+                                    150
+                                ).ifBlank { "خطا در بازنویسی این بخش" }
+                                eventLogger.log(
+                                    AiEventSeverity.ERROR,
+                                    "SlideBuilder",
+                                    "بسته اسلاید ${batch.batchIndex + 1} با خطا مواجه شد: $cleanErr",
+                                    e
+                                )
+                                mergeMutex.withLock {
+                                    batch.sections.forEach { sec ->
+                                        failedSectionIds += sec.id
+                                        failedSectionTitles += sec.title
+                                    }
+                                    failureReasons += cleanErr
+                                }
                             }
                         }
                     }
-                }
-            }.awaitAll()
+                }.awaitAll()
+            }
         }
 
         val finalSlides = mergeMutex.withLock {
@@ -1172,6 +1352,9 @@ class ScientificAiEngine(
         }
         if (sectionIdsFilter == null && failedSectionIds.isEmpty() && finalSlides.isNotEmpty()) {
             deckCache[cacheKey] = finalSlides
+            if (projectId.isNotBlank()) {
+                checkpointStore?.clearSlideCheckpoint(projectId)
+            }
         }
 
         SlideGenerationResult(
@@ -1226,6 +1409,7 @@ class ScientificAiEngine(
         appendLine("- Language: $langRule")
         appendLine("- NEVER produce generic filler, vague one-word bullets, or fabricated facts/numbers. Every bullet must communicate a concrete mechanism, distinction, formula, or empirical insight formatted cleanly (e.g., 'اصل کلیدی: توضیح کامل علمی...').")
         appendLine("- Populate 'bodyParagraph' on content slides with 2-3 cohesive academic sentences connecting the ideas (NOT empty).")
+        appendLine("- Whenever equations, chemical reactions, or quantitative laws apply to a slide, populate 'formulas[]' with clean, human-readable Unicode formulas (e.g., 'ΔG = ΔH - T·ΔS', '6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂') rather than raw LaTeX backslashes.")
         appendLine("- Populate 'speakerNotes' with practical lecture commentary or exam/clinical takeaway tips.")
         appendLine("- Use layoutType diversity matched to content:")
         appendLine("  * PROCESS_STEPS: populate 3-5 ordered 'processSteps' when sequential stages/mechanisms exist.")
@@ -1333,7 +1517,7 @@ class ScientificAiEngine(
         val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
             executeViaKeyPool(
                 requestLabel = "ImageGen",
-                minTimeoutMs = 55_000,
+                minTimeoutMs = 65_000,
                 useTextModelChain = false,
                 onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "ImageGen", msg) }
             ) { apiKey, keyId, _, timeoutMs ->
@@ -1342,7 +1526,7 @@ class ScientificAiEngine(
                     keyId = keyId,
                     prompt = prompt,
                     inlineImage = null,
-                    timeoutMs = timeoutMs.coerceAtLeast(55_000)
+                    timeoutMs = timeoutMs.coerceAtLeast(65_000)
                 )
             }
         } else {
@@ -1376,7 +1560,7 @@ class ScientificAiEngine(
             val inline = GeminiRestClient.InlineImage("image/jpeg", opt.bytes)
             executeViaKeyPool(
                 requestLabel = "DiagramEnhance",
-                minTimeoutMs = 55_000,
+                minTimeoutMs = 65_000,
                 useTextModelChain = false,
                 onLog = { msg -> eventLogger.log(AiEventSeverity.INFO, "DiagramEnhance", msg) }
             ) { apiKey, keyId, _, timeoutMs ->
@@ -1385,14 +1569,14 @@ class ScientificAiEngine(
                     keyId = keyId,
                     prompt = prompt,
                     inlineImage = inline,
-                    timeoutMs = timeoutMs.coerceAtLeast(55_000)
+                    timeoutMs = timeoutMs.coerceAtLeast(65_000)
                 )
             }
         } else {
             if (!isFirebaseReady(context)) {
                 error("برای بهبود دیاگرام، حداقل یک کلید Gemini API در تنظیمات وارد کنید.")
             }
-            val originalBmp = documentProcessor.loadScaledBitmap(originalPath, 1024)
+            val originalBmp = documentProcessor.loadScaledBitmap(originalPath, 1024, preferRgb565 = true)
                 ?: error("Original source image could not be loaded.")
             try {
                 val promptContent: Content = content {

@@ -4,12 +4,14 @@ import com.example.ai.AiCircuitBreaker
 import com.example.ai.AiEventLogger
 import com.example.ai.AiEventSeverity
 import com.example.ai.AiSchemasAndParsers
+import com.example.ai.AnalysisCheckpointStore
 import com.example.ai.CircuitBreakerOpenException
 import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
 import com.example.ai.ImageGenerationException
 import com.example.ai.InvalidRequestException
 import com.example.ai.RateLimitException
+import com.example.ai.SlideCheckpointData
 import com.example.ai.StaggeredRequestQueue
 import com.example.ai.sanitizeSensitiveMessage
 import com.example.model.DeckLanguage
@@ -17,12 +19,14 @@ import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
 import com.example.model.OutlineSection
 import com.example.model.PresentationStyle
+import com.example.model.ProjectJsonCodec
 import com.example.model.ProjectSettings
 import com.example.model.ScientificOutline
 import com.example.model.ScientificTerm
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import com.example.processing.DocumentProcessor
+import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyPoolManager
 import com.example.security.ApiKeyStatus
 import com.example.security.EnginePreset
@@ -31,6 +35,7 @@ import com.example.security.KeySelectionMode
 import com.example.security.KeyVaultStorage
 import com.example.security.maskApiKey
 import kotlinx.coroutines.runBlocking
+import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -397,5 +402,116 @@ class ExampleUnitTest {
         assertEquals(listOf("لایه تونیکا", "لایه کورپوس"), merged.sections[0].keyConcepts)
         assertEquals("1, 2", merged.sections[0].pageRef)
         assertEquals(1, merged.terminology.size)
+    }
+
+    @Test
+    fun perKeyModelPriorityChain_isolatesFailuresAndPersistsInV3Vault() = runBlocking {
+        var nowMs = 200_000L
+        val vault = InMemoryVaultStorage()
+        val pool = ApiKeyPoolManager(storage = vault, clockMs = { nowMs })
+
+        pool.addKeysDetailed(
+            rawInput = "AIzaSyCustomChainOne123456",
+            customLabel = "KeyA",
+            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro")
+        )
+        pool.addKeysDetailed(
+            rawInput = "AIzaSyCustomChainTwo654321",
+            customLabel = "KeyB",
+            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash")
+        )
+
+        val keyA = pool.keys.value.first { it.label == "KeyA" }
+        val keyB = pool.keys.value.first { it.label == "KeyB" }
+
+        // Promote gemini-2.5-flash on KeyA only; KeyB chain must remain untouched
+        pool.moveKeyModelPriority(keyA.id, "gemini-2.5-flash", -1)
+        val updatedA = pool.keys.value.first { it.id == keyA.id }
+        val unchangedB = pool.keys.value.first { it.id == keyB.id }
+        assertEquals("gemini-2.5-flash", updatedA.effectiveModelChain().first())
+        assertEquals("gemini-3.5-flash-lite", unchangedB.effectiveModelChain().first())
+
+        // Acquire KeyA + gemini-2.5-flash, then fail that model on KeyA
+        pool.setKeySelectionMode(KeySelectionMode.PRIORITY_QUEUE)
+        val acquired1 = pool.acquireKeyAndModel(preferIdleKeys = false)!!
+        assertEquals(keyA.id, acquired1.first.id)
+        assertEquals("gemini-2.5-flash", acquired1.second)
+
+        val hasFallback = pool.markModelFailure(
+            id = keyA.id,
+            modelName = "gemini-2.5-flash",
+            cooldownMs = 25_000L,
+            reason = "429 Model quota",
+            isQuotaLimit = false
+        )
+        assertTrue(hasFallback)
+
+        // KeyA switches to its next model while staying READY; KeyB remains clean on gemini-2.5-flash
+        val afterFailA = pool.keys.value.first { it.id == keyA.id }
+        val afterFailB = pool.keys.value.first { it.id == keyB.id }
+        assertEquals(ApiKeyStatus.READY, afterFailA.status)
+        assertEquals("gemini-3.5-flash-lite", afterFailA.nextAvailableModel(nowMs = nowMs))
+        assertEquals(0L, afterFailB.remainingModelCooldownSec("gemini-2.5-flash", nowMs))
+
+        // Vault reload preserves per-key chains
+        val reloaded = ApiKeyPoolManager(storage = vault, clockMs = { nowMs })
+        val reloadedA = reloaded.keys.value.first { it.label == "KeyA" }
+        assertEquals(listOf("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"), reloadedA.modelPriorityChain)
+    }
+
+    @Test
+    fun timeoutsAndQuarantine_raiseDefaultsAndExcludeInvalidKeys() = runBlocking {
+        val defaultCfg = AiExecutionConfig()
+        assertTrue(defaultCfg.requestTimeoutMs >= 45_000)
+        EnginePreset.entries.forEach { preset ->
+            assertTrue(AiExecutionConfig.fromPreset(preset).requestTimeoutMs >= 45_000)
+        }
+
+        val pool = ApiKeyPoolManager(storage = InMemoryVaultStorage())
+        pool.addKeys("AIzaSyAuthFailKeyOne12345\nAIzaSyHealthyKeyTwo67890", "Pool")
+        val k1 = pool.keys.value[0]
+        val k2 = pool.keys.value[1]
+
+        pool.markInvalid(k1.id, "401 Unauthorized API Key")
+        val acquired = pool.acquireKeyAndModel(preferIdleKeys = false)
+        assertNotNull(acquired)
+        assertEquals(k2.id, acquired!!.first.id)
+        assertEquals(1, pool.currentSummary().invalidCount)
+    }
+
+    @Test
+    fun scientificFormulasAndSlideModel_formatCleanUnicodeNotation() {
+        val formatted = AiSchemasAndParsers.formatScientificNotation(
+            "\$\\Delta G = \\Delta H - T \\cdot \\Delta S\$, H_{2}O \\rightarrow H^{+} + OH^{-}, \\frac{a}{b}"
+        )
+        assertTrue(formatted.contains("ΔG"))
+        assertTrue(formatted.contains("·"))
+        assertTrue(formatted.contains("H₂O"))
+        assertTrue(formatted.contains("→"))
+        assertTrue(formatted.contains("H⁺"))
+        assertTrue(formatted.contains("(a)/(b)"))
+
+        val slide = SlideItem(
+            index = 0,
+            layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+            title = "ترمودینامیک زیستی",
+            formulas = listOf("ΔG = ΔH - T·ΔS", "H₂O ⇌ H⁺ + OH⁻"),
+            bullets = listOf("پایداری واکنش خودبه‌خودی")
+        )
+        val ckpt = SlideCheckpointData(
+            projectId = "proj-ckpt-1",
+            signature = "sig-123",
+            totalBatches = 2,
+            completedBatches = mapOf(0 to listOf(slide))
+        )
+        assertEquals(listOf("ΔG = ΔH - T·ΔS", "H₂O ⇌ H⁺ + OH⁻"), ckpt.completedBatches[0]?.first()?.formulas)
+        assertEquals(2, ckpt.totalBatches)
+
+        EnginePreset.entries.forEach { preset ->
+            assertTrue(preset.descFa.isNotBlank() && preset.descEn.isNotBlank())
+        }
+        KeySelectionMode.entries.forEach { mode ->
+            assertTrue(mode.descFa.isNotBlank() && mode.descEn.isNotBlank())
+        }
     }
 }

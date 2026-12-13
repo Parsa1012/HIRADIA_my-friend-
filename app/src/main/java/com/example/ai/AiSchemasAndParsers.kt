@@ -66,6 +66,7 @@ object AiSchemasAndParsers {
                             "subtitle" to Schema.string(),
                             "bullets" to Schema.array(Schema.string()),
                             "bodyParagraph" to Schema.string(),
+                            "formulas" to Schema.array(Schema.string("Clean Unicode equations, reactions, or key quantitative formulas e.g. ΔG = ΔH - T·ΔS")),
                             "processSteps" to Schema.array(Schema.string()),
                             "tableHeaders" to Schema.array(Schema.string()),
                             "tableRows" to Schema.array(Schema.array(Schema.string())),
@@ -98,6 +99,7 @@ object AiSchemasAndParsers {
                 "subtitle" to Schema.string(),
                 "bullets" to Schema.array(Schema.string()),
                 "bodyParagraph" to Schema.string(),
+                "formulas" to Schema.array(Schema.string()),
                 "processSteps" to Schema.array(Schema.string()),
                 "tableHeaders" to Schema.array(Schema.string()),
                 "tableRows" to Schema.array(Schema.array(Schema.string())),
@@ -171,6 +173,7 @@ object AiSchemasAndParsers {
             put("subtitle", strProp())
             put("bullets", strArrayProp())
             put("bodyParagraph", strProp())
+            put("formulas", strArrayProp())
             put("processSteps", strArrayProp())
             put("tableHeaders", strArrayProp())
             put("tableRows", JSONObject().put("type", "ARRAY").put("items", strArrayProp()))
@@ -486,8 +489,8 @@ object AiSchemasAndParsers {
             val subtitle = cleanAcademicText(s.optString("subtitle"))
             val concepts = s.optJSONArray("keyConcepts").toStringList()
             val processes = s.optJSONArray("processes").toStringList()
-            val eqs = s.optJSONArray("equationsOrTables").toStringList()
-            if (title.isBlank() && concepts.isEmpty() && processes.isEmpty()) return@mapNotNull null
+            val eqs = s.optJSONArray("equationsOrTables").toStringList().map(::formatScientificNotation)
+            if (title.isBlank() && concepts.isEmpty() && processes.isEmpty() && eqs.isEmpty()) return@mapNotNull null
             OutlineSection(
                 title = title.ifBlank { concepts.firstOrNull() ?: "بخش علمی" },
                 subtitle = subtitle,
@@ -661,10 +664,47 @@ object AiSchemasAndParsers {
             val hasContent = slide.title.isNotBlank() ||
                 slide.bullets.isNotEmpty() ||
                 slide.bodyParagraph.isNotBlank() ||
+                slide.formulas.isNotEmpty() ||
                 slide.processSteps.isNotEmpty() ||
                 slide.tableRows.isNotEmpty()
             if (hasContent) slide else null
         }.mapIndexed { idx, s -> s.copy(index = idx) }
+    }
+
+    fun serializeSlideListJson(slides: List<SlideItem>): JSONObject = JSONObject().apply {
+        put("slides", JSONArray().apply {
+            slides.forEach { sl ->
+                put(JSONObject().apply {
+                    put("id", sl.id)
+                    put("index", sl.index)
+                    put("layoutType", sl.layoutType.name)
+                    put("title", sl.title)
+                    put("subtitle", sl.subtitle)
+                    put("bullets", JSONArray(sl.bullets))
+                    put("bodyParagraph", sl.bodyParagraph)
+                    put("formulas", JSONArray(sl.formulas))
+                    put("processSteps", JSONArray(sl.processSteps))
+                    put("tableHeaders", JSONArray(sl.tableHeaders))
+                    put("tableRows", JSONArray().apply {
+                        sl.tableRows.forEach { row -> put(JSONArray(row)) }
+                    })
+                    put("bilingualTerms", JSONArray().apply {
+                        sl.bilingualTerms.forEach { t ->
+                            put(JSONObject().apply {
+                                put("persian", t.persian)
+                                put("english", t.english)
+                                put("latin", t.latin)
+                                put("definition", t.definition)
+                            })
+                        }
+                    })
+                    put("sourcePageRef", sl.sourcePageRef)
+                    put("imagePrompt", sl.imagePrompt)
+                    put("imageCaption", sl.imageCaption)
+                    put("speakerNotes", sl.speakerNotes)
+                })
+            }
+        })
     }
 
     fun parseSingleSlideObject(obj: JSONObject, idx: Int): SlideItem {
@@ -689,21 +729,28 @@ object AiSchemasAndParsers {
             rowsArr.optJSONArray(r)?.toStringList()?.takeIf { it.isNotEmpty() }
         }
 
+        val parsedFormulas = obj.optJSONArray("formulas")
+            .toStringList()
+            .map(::formatScientificNotation)
+            .distinct()
+
         return SlideItem(
+            id = obj.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString(),
             index = idx,
             layoutType = layout,
-            title = cleanAcademicText(obj.optString("title")),
-            subtitle = cleanAcademicText(obj.optString("subtitle")),
-            bullets = obj.optJSONArray("bullets").toStringList(),
-            bodyParagraph = cleanAcademicText(obj.optString("bodyParagraph")),
-            processSteps = obj.optJSONArray("processSteps").toStringList(),
+            title = formatScientificNotation(cleanAcademicText(obj.optString("title"))),
+            subtitle = formatScientificNotation(cleanAcademicText(obj.optString("subtitle"))),
+            bullets = obj.optJSONArray("bullets").toStringList().map(::formatScientificNotation),
+            bodyParagraph = formatScientificNotation(cleanAcademicText(obj.optString("bodyParagraph"))),
+            formulas = parsedFormulas,
+            processSteps = obj.optJSONArray("processSteps").toStringList().map(::formatScientificNotation),
             tableHeaders = obj.optJSONArray("tableHeaders").toStringList(),
             tableRows = rows,
             bilingualTerms = parseTerms(obj.optJSONArray("bilingualTerms")),
             sourcePageRef = cleanAcademicText(obj.optString("sourcePageRef")),
             imagePrompt = cleanAcademicText(obj.optString("imagePrompt")),
             imageCaption = cleanAcademicText(obj.optString("imageCaption")),
-            speakerNotes = cleanAcademicText(obj.optString("speakerNotes"))
+            speakerNotes = formatScientificNotation(cleanAcademicText(obj.optString("speakerNotes")))
         )
     }
 
@@ -745,6 +792,78 @@ object AiSchemasAndParsers {
             )
         }
     }
+
+    /**
+     * Converts raw LaTeX/ASCII scientific notation returned by models or PDF extractors
+     * into readable Unicode math & chemical notation suitable for Compose Canvas, PDF, and PPTX.
+     */
+    fun formatScientificNotation(raw: String): String {
+        if (raw.isBlank()) return ""
+        var text = raw.trim()
+            .replace("$$", "")
+            .replace("\\(", "")
+            .replace("\\)", "")
+            .replace("\\[", "")
+            .replace("\\]", "")
+
+        // Remove inline math dollar delimiters only around formulas cleanly
+        text = text.replace(Regex("\\$([^$]{1,160})\\$"), "$1")
+
+        // Convert \frac{a}{b} -> (a)/(b)
+        text = text.replace(Regex("\\\\d?frac\\{([^{}]+)\\}\\{([^{}]+)\\}"), "($1)/($2)")
+        text = text.replace(Regex("\\\\sqrt\\{([^{}]+)\\}"), "√($1)")
+        text = text.replace(Regex("\\\\text\\{([^{}]+)\\}"), "$1")
+        text = text.replace(Regex("\\\\mathrm\\{([^{}]+)\\}"), "$1")
+
+        val replacements = listOf(
+            "\\Delta" to "Δ", "\\delta" to "δ",
+            "\\alpha" to "α", "\\beta" to "β", "\\gamma" to "γ",
+            "\\theta" to "θ", "\\lambda" to "λ", "\\mu" to "μ",
+            "\\sigma" to "σ", "\\Sigma" to "Σ", "\\Omega" to "Ω",
+            "\\omega" to "ω", "\\pi" to "π", "\\phi" to "φ",
+            "\\rho" to "ρ", "\\eta" to "η", "\\kappa" to "κ",
+            "\\leftrightarrow" to "⇌", "\\rightleftharpoons" to "⇌",
+            "\\rightarrow" to "→", "\\to" to "→", "\\leftarrow" to "←",
+            "\\Rightarrow" to "⇒", "\\implies" to "⇒",
+            "\\times" to "×", "\\cdot" to "·", "\\div" to "÷",
+            "\\pm" to "±", "\\approx" to "≈", "\\neq" to "≠",
+            "\\leq" to "≤", "\\geq" to "≥", "\\le" to "≤", "\\ge" to "≥",
+            "\\infty" to "∞", "\\partial" to "∂", "\\nabla" to "∇",
+            "\\int" to "∫", "\\sum" to "∑", "\\prod" to "∏",
+            "\\circ" to "°", "\\%" to "%",
+            "<->" to "⇌", "->" to "→"
+        )
+        for ((src, dst) in replacements) {
+            text = text.replace(src, dst)
+        }
+
+        // Convert ^{...} and _{...} or ^2, _2 into Unicode superscripts/subscripts where supported
+        text = text.replace(Regex("\\^\\{([0-9+\\-]+)\\}")) { m -> toSuperscript(m.groupValues[1]) }
+        text = text.replace(Regex("_\\{([0-9+\\-]+)\\}")) { m -> toSubscript(m.groupValues[1]) }
+        text = text.replace(Regex("\\^([0-9])(?=[^0-9A-Za-z]|$)")) { m -> toSuperscript(m.groupValues[1]) }
+        text = text.replace(Regex("(?<=[A-Za-z)])_([0-9])(?=[^0-9]|$)")) { m -> toSubscript(m.groupValues[1]) }
+        text = text.replace(Regex("([Δδ])\\s+([A-Za-z])"), "$1$2")
+
+        return text.replace(Regex("\\s{2,}"), " ").trim()
+    }
+
+    private fun toSuperscript(s: String): String = s.map { ch ->
+        when (ch) {
+            '0' -> '⁰'; '1' -> '¹'; '2' -> '²'; '3' -> '³'; '4' -> '⁴'
+            '5' -> '⁵'; '6' -> '⁶'; '7' -> '⁷'; '8' -> '⁸'; '9' -> '⁹'
+            '+' -> '⁺'; '-' -> '⁻'
+            else -> ch
+        }
+    }.joinToString("")
+
+    private fun toSubscript(s: String): String = s.map { ch ->
+        when (ch) {
+            '0' -> '₀'; '1' -> '₁'; '2' -> '₂'; '3' -> '₃'; '4' -> '₄'
+            '5' -> '₅'; '6' -> '₆'; '7' -> '₇'; '8' -> '₈'; '9' -> '₉'
+            '+' -> '₊'; '-' -> '₋'
+            else -> ch
+        }
+    }.joinToString("")
 
     private fun JSONArray?.toStringList(): List<String> {
         if (this == null) return emptyList()

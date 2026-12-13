@@ -9,7 +9,10 @@ import com.example.model.PresentationStyle
 import com.example.model.SlideItem
 import com.example.model.SlideLayoutType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.yield
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
@@ -38,6 +41,8 @@ class PptxExporter(private val context: Context) {
         val slideMediaMap = mutableMapOf<Int, String>() // 1-based slide index -> filename
 
         slides.forEachIndexed { idx, slide ->
+            currentCoroutineContext().ensureActive()
+            if (idx > 0) yield()
             val path = slide.imagePath ?: slide.originalImagePath
             if (!path.isNullOrBlank() && File(path).exists()) {
                 val bytes = compressToJpegBytes(path)
@@ -67,6 +72,8 @@ class PptxExporter(private val context: Context) {
             }
 
             slides.forEachIndexed { idx, slide ->
+                currentCoroutineContext().ensureActive()
+                if (idx > 0 && idx % 3 == 0) yield()
                 val slideNum = idx + 1
                 val mediaName = slideMediaMap[slideNum]
                 writeEntry(
@@ -83,15 +90,42 @@ class PptxExporter(private val context: Context) {
     }
 
     private fun compressToJpegBytes(path: String): ByteArray? {
-        val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
-        val bmp = BitmapFactory.decodeFile(path, opts) ?: return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(path, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while ((bounds.outWidth / (sample * 2)) >= 1280 && (bounds.outHeight / (sample * 2)) >= 960) {
+            sample *= 2
+        }
+
+        val bmp = try {
+            BitmapFactory.decodeFile(
+                path,
+                BitmapFactory.Options().apply {
+                    inSampleSize = sample
+                    inPreferredConfig = Bitmap.Config.RGB_565
+                }
+            )
+        } catch (_: OutOfMemoryError) {
+            runCatching {
+                BitmapFactory.decodeFile(
+                    path,
+                    BitmapFactory.Options().apply {
+                        inSampleSize = (sample * 2).coerceAtLeast(2)
+                        inPreferredConfig = Bitmap.Config.RGB_565
+                    }
+                )
+            }.getOrNull()
+        } ?: return null
+
         return try {
             val scaled = if (bmp.width > 1280 || bmp.height > 960) {
                 val ratio = minOf(1280f / bmp.width, 960f / bmp.height)
                 Bitmap.createScaledBitmap(bmp, (bmp.width * ratio).toInt().coerceAtLeast(1), (bmp.height * ratio).toInt().coerceAtLeast(1), true)
             } else bmp
             val out = ByteArrayOutputStream()
-            scaled.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            scaled.compress(Bitmap.CompressFormat.JPEG, 84, out)
             if (scaled !== bmp) scaled.recycle()
             out.toByteArray()
         } finally {
@@ -290,6 +324,12 @@ class PptxExporter(private val context: Context) {
         }
         slide.processSteps.forEachIndexed { i, step ->
             paragraphs += paragraphXml("${i + 1}. $step", bodyHex, (14.5 * scalePts).toInt() * 100, false, algn, rtlAttr)
+        }
+        slide.formulas.take(4).forEach { formula ->
+            val cleanF = formula.trim()
+            if (cleanF.isNotEmpty()) {
+                paragraphs += paragraphXml("∑ $cleanF", titleHex, (14 * scalePts).toInt() * 100, true, "l", "0")
+            }
         }
         slide.bilingualTerms.take(5).forEach { term ->
             val label = listOfNotNull(

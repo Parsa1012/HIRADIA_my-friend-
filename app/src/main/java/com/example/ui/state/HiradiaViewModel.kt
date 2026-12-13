@@ -224,6 +224,13 @@ class HiradiaViewModel(
         }
     }
 
+    fun moveKeyModelPriority(id: String, modelId: String, delta: Int) {
+        viewModelScope.launch {
+            apiKeyPool.moveKeyModelPriority(id, modelId, delta)
+            appendLiveLog("تغییر اولویت مدل ($modelId) برای کلید انتخاب‌شده")
+        }
+    }
+
     fun toggleApiKey(id: String, enabled: Boolean) {
         viewModelScope.launch {
             apiKeyPool.toggleKey(id, enabled)
@@ -381,6 +388,10 @@ class HiradiaViewModel(
     }
 
     fun startNewProject() {
+        activeJob?.cancel()
+        activeJob = null
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         undoStack.clear()
         redoStack.clear()
         lastUndoSlideId = null
@@ -393,6 +404,10 @@ class HiradiaViewModel(
     }
 
     fun openProject(project: HiradiaProject) {
+        activeJob?.cancel()
+        activeJob = null
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         undoStack.clear()
         redoStack.clear()
         lastUndoSlideId = null
@@ -404,9 +419,14 @@ class HiradiaViewModel(
     }
 
     fun deleteProject(projectId: String) {
+        if (analysisStatus.value.projectId == projectId &&
+            (analysisStatus.value.isRunning || analysisStatus.value.isPausedByUser)
+        ) {
+            AnalysisForegroundService.requestCancel(getApplication())
+        }
         viewModelScope.launch {
             repository.deleteProject(projectId)
-            app.checkpointStore.clear(projectId)
+            app.checkpointStore.clearAll(projectId)
             if (_currentProject.value.id == projectId) {
                 startNewProject()
             }
@@ -424,6 +444,9 @@ class HiradiaViewModel(
     fun importFiles(uris: List<Uri>, onDone: () -> Unit = {}) {
         if (uris.isEmpty()) return
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
+        val targetProjectId = _currentProject.value.id
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running("Extracting documents...", 0.1f)
             try {
@@ -438,7 +461,7 @@ class HiradiaViewModel(
                     result.onFailure { errors += (it.localizedMessage ?: "Failed to read file.") }
                 }
 
-                if (added.isNotEmpty()) {
+                if (added.isNotEmpty() && _currentProject.value.id == targetProjectId) {
                     val proj = _currentProject.value
                     val firstTitle = added.first().name.substringBeforeLast('.')
                     val nextTitle = if (proj.documents.isEmpty() && firstTitle.isNotBlank()) firstTitle else proj.title
@@ -552,6 +575,8 @@ class HiradiaViewModel(
                     outline = outline,
                     settings = proj.settings,
                     docs = proj.documents,
+                    projectId = proj.id,
+                    checkpointStore = app.checkpointStore,
                     forceRefresh = forceRefresh,
                     onProgress = { prog ->
                         val frac = if (prog.totalBatches > 0) {
@@ -564,6 +589,7 @@ class HiradiaViewModel(
                     },
                     onBatchSlidesReady = { orderedSlidesSoFar, _, _ ->
                         val latestProj = _currentProject.value
+                        if (latestProj.id != proj.id) return@generateSlidesFromOutline
                         updateAndPersist(latestProj.copy(slides = orderedSlidesSoFar, qcReport = null))
                         if (!hasNavigated && orderedSlidesSoFar.isNotEmpty()) {
                             hasNavigated = true
@@ -573,6 +599,7 @@ class HiradiaViewModel(
                 )
 
                 val slides = result.slides
+                if (_currentProject.value.id != proj.id) return@launch
                 if (slides.isEmpty()) {
                     val errMsg = result.errorSummary ?: if (isFa) {
                         "تولید اسلاید ناموفق بود. وضعیت کلیدهای API یا اتصال شبکه را بررسی کنید."
@@ -714,6 +741,7 @@ class HiradiaViewModel(
 
                             if (!attachedPath.isNullOrBlank()) {
                                 val current = _currentProject.value
+                                if (current.id != proj.id) return@launch
                                 val mergedSlides = current.slides.map { existing ->
                                     if (existing.id == targetSlide.id) {
                                         existing.copy(
@@ -728,6 +756,7 @@ class HiradiaViewModel(
                             }
                         }
 
+                        if (_currentProject.value.id != proj.id) return@launch
                         val totalCount = _currentProject.value.slides.size
                         if (result.failedSectionIds.isEmpty()) {
                             val visualSummaryFa = when {
@@ -806,6 +835,8 @@ class HiradiaViewModel(
                     outline = outline,
                     settings = proj.settings,
                     docs = proj.documents,
+                    projectId = proj.id,
+                    checkpointStore = app.checkpointStore,
                     sectionIdsFilter = failedIds,
                     forceRefresh = true,
                     onProgress = { prog ->
@@ -815,10 +846,25 @@ class HiradiaViewModel(
                         )
                     }
                 )
+                if (_currentProject.value.id != proj.id) return@launch
                 if (retryRes.slides.isNotEmpty()) {
+                    val recoveredWithSchematics = if (proj.settings.imageStrategy != ImageStrategy.PRESERVE_ORIGINAL) {
+                        retryRes.slides.map { s ->
+                            if (s.imagePath.isNullOrBlank() &&
+                                s.layoutType != SlideLayoutType.TITLE_COVER &&
+                                s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS &&
+                                s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES
+                            ) {
+                                val sch = runCatching {
+                                    diagramRenderer.renderSlideSchematic(s, proj.settings.presentationStyle, proj.settings.deckLanguage)
+                                }.getOrNull()
+                                if (!sch.isNullOrBlank()) s.copy(imagePath = sch, imageCaption = s.imageCaption.ifBlank { s.title }) else s
+                            } else s
+                        }
+                    } else retryRes.slides
                     val latestProj = _currentProject.value
                     pushUndoSnapshot(latestProj.slides)
-                    val combined = (latestProj.slides + retryRes.slides).mapIndexed { i, s -> s.copy(index = i) }
+                    val combined = (latestProj.slides + recoveredWithSchematics).mapIndexed { i, s -> s.copy(index = i) }
                     updateAndPersist(latestProj.copy(slides = combined, qcReport = null))
                 }
                 _failedSlideSectionIds.value = retryRes.failedSectionIds
@@ -924,6 +970,8 @@ class HiradiaViewModel(
         val proj = _currentProject.value
         val target = proj.slides.getOrNull(index) ?: return
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) "در حال بازتولید اسلاید ${index + 1}..." else "Regenerating slide ${index + 1}...",
@@ -932,6 +980,7 @@ class HiradiaViewModel(
             try {
                 val regenerated = aiEngine.regenerateSingleSlide(target, proj.outline, proj.settings, instruction)
                 val latestProj = _currentProject.value
+                if (latestProj.id != proj.id) return@launch
                 pushUndoSnapshot(latestProj.slides)
                 val targetPos = latestProj.slides.indexOfFirst { it.id == target.id }
                     .takeIf { it >= 0 } ?: index.coerceIn(0, latestProj.slides.lastIndex)
@@ -975,6 +1024,8 @@ class HiradiaViewModel(
         val proj = _currentProject.value
         val slide = proj.slides.getOrNull(index) ?: return
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) "در حال تولید تصویرسازی علمی (۳۰ تا ۶۰ ثانیه)..." else "Synthesizing scientific illustration (30-60s)...",
@@ -985,6 +1036,7 @@ class HiradiaViewModel(
                 val discipline = proj.outline?.detectedDiscipline.orEmpty().ifBlank { "Biological & Academic Sciences" }
                 val path = aiEngine.generateScientificIllustration(promptToUse, discipline, proj.settings.deckLanguage)
                 val latestProj = _currentProject.value
+                if (latestProj.id != proj.id) return@launch
                 pushUndoSnapshot(latestProj.slides)
                 val next = latestProj.slides.mapIndexed { idxPos, existing ->
                     if (existing.id == slide.id || (latestProj.slides.none { it.id == slide.id } && idxPos == index)) {
@@ -1032,6 +1084,8 @@ class HiradiaViewModel(
             return
         }
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) "در حال بازسازی دیاگرام علمی با حفظ دقت ساختار..." else "Reconstructing scientific diagram with accuracy preservation...",
@@ -1040,6 +1094,7 @@ class HiradiaViewModel(
             try {
                 val path = aiEngine.enhanceOrRecreateDiagram(orig, slide.title, slide.imageCaption, proj.settings.deckLanguage)
                 val latestProj = _currentProject.value
+                if (latestProj.id != proj.id) return@launch
                 pushUndoSnapshot(latestProj.slides)
                 val next = latestProj.slides.mapIndexed { idxPos, existing ->
                     if (existing.id == slide.id || (latestProj.slides.none { it.id == slide.id } && idxPos == index)) {
@@ -1094,6 +1149,8 @@ class HiradiaViewModel(
             return
         }
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) "در حال ممیزی دقت علمی و تطبیق با منبع..." else "Auditing scientific consistency & source fidelity...",
@@ -1102,6 +1159,7 @@ class HiradiaViewModel(
             try {
                 val report: QualityControlReport = aiEngine.runQualityControl(proj.slides, proj.outline, proj.documents)
                 val latestProj = _currentProject.value
+                if (latestProj.id != proj.id) return@launch
                 updateAndPersist(latestProj.copy(qcReport = report))
                 _taskState.value = TaskUiState.Success(
                     if (isFa) "بررسی کنترل کیفیت کامل شد (${report.issues.size} مورد)." else "Quality Control complete (${report.issues.size} finding(s))."
@@ -1132,6 +1190,8 @@ class HiradiaViewModel(
             return
         }
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) "در حال ساخت فایل پاورپوینت قابل ویرایش (16:9 PPTX)..." else "Building editable 16:9 PPTX presentation...",
@@ -1169,6 +1229,8 @@ class HiradiaViewModel(
             return
         }
         activeJob?.cancel()
+        visualBatchJob?.cancel()
+        visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
                 if (isFa) {
