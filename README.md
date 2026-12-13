@@ -1,7 +1,7 @@
 # HIRADIA (هیرادیا) — Science Deck AI
 
 > **Turn Knowledge Into Visual Science**  
-> Native Android Application (`com.hiradia.academic`) • v1.0.6
+> Native Android Application (`com.hiradia.academic`) • v1.0.8
 
 ---
 
@@ -38,8 +38,8 @@
    ```bash
    ./gradlew :app:assembleDebug
    ```
-3. Run JVM unit tests:
+3. Run unit & Robolectric tests:
    ```bash
-   ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest"
+   ./gradlew :app:testDebugUnitTest
    ```
-4. GitHub Actions automatically builds, verifies, tests, and publishes `HIRADIA-v1.0.6.apk` (zero signing secrets required).
+4. GitHub Actions automatically builds, tests, and publishes `HIRADIA-v1.0.8.apk` (zero signing secrets required).

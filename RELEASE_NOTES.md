@@ -1,20 +1,18 @@
-# HIRADIA v1.0.6 — Release Notes
+# HIRADIA v1.0.8 — Release Notes
 
 **Application Name:** HIRADIA (هیرادیا)  
 **Package ID:** `com.hiradia.academic`  
-**Version:** `1.0.6` (`versionCode = 7`)  
+**Version:** `1.0.8` (`versionCode = 9`)  
 **Target Compatibility:** Android 7.0+ (`minSdk = 24`, up to Android 16 / API 36)
 
-## What's New in v1.0.6
+## What's New in v1.0.8
 
-- **Smart Multi-Key Pool Health & Distinct-Key Parallel Leasing**: Tracks five explicit key health states (`سالم و آماده`, `در حال استفاده`, `محدودیت سهمیه (429 / Quota)`, `نامعتبر / خطای احراز هویت`, `مدار باز (Cooldown)`) with live 1-second cooldown/quota countdowns and per-key `inFlightCount` leasing so concurrent workers spread across distinct healthy keys without bursting a single key.
-- **Batch Key Validation («تست همه کلیدها») & Duplicate Hygiene**: Validates all active/saved keys in bounded concurrency with one tap, cleanly masks stored secrets, and reports exact added/duplicate/invalid counts with defensive vault parsing against corrupted storage rows.
-- **Pause, Resume & Cancel Controls**: Full pause (`مکث`), checkpointed resume (`ادامه تحلیل`), and cancel (`لغو عملیات`) support across the live status card, top toolbar strip, and foreground notification.
-- **Live Telemetry Dashboard**: Displays completed chunks, active concurrent workers (`کارگر فعال`), masked current key & model, estimated remaining time (`ETA`), and total retries (`تلاش مجدد`).
-- **Model Fallback & Secret Sanitization**: Walks valid non-deprecated fallback models cleanly on 404/500/503/quota failures and scrubs raw `AIza...` keys, auth headers, and stack traces from all UI logs and error toasts.
+- **Custom HIRADIA App Icon & Brand Identity**: Added the custom botanical-molecular HIRADIA launcher icon across all Android mipmap densities (`mdpi`–`xxxhdpi`), adaptive foreground/background layers, monochrome themed icon, notification icon, top bar badge, and dashboard masthead.
+- **State & Undo Stability Fixes**: Fixed race conditions where background visual synthesis or slide/diagram AI updates could overwrite newer edits; coalesced rapid typing and slider drags cleanly in the Undo/Redo stack; and ensured partial multi-file document imports navigate smoothly.
+- **AI Pipeline & Preview Fixes**: Fixed slide-target count calculation, enabled multimodal PDF page chunking on Firebase fallback, enriched Quality Control prompts with outline section context for PDFs, isolated image model fallback routing from text chains, and improved Slide Studio cover/text clipping.
+- **Zero-Secret GitHub Actions Build**: Fixed GitHub Actions workflow action versions and removed fragile manual build-tools signing steps so `HIRADIA-v1.0.8.apk` builds, tests, and publishes cleanly without external signing secrets or encryption setup.
 
-## Previous Release Highlights (v1.0.5, v1.0.4 & v1.0.3)
+## Previous Release Highlights (v1.0.7, v1.0.6, v1.0.5)
 
-- **Resilience Engine (`StaggeredRequestQueue`, `ExponentialBackoffPolicy`, `AiCircuitBreaker`, `AiEventLogger`)**: Request spacing, exponential retry backoff, circuit breaker (`CLOSED` → `OPEN` → `HALF_OPEN`), and dynamic per-key RPM tracking.
-- **Universal v1 + v2 + v3 Signed APK**: 16 KB page-aligned (`zipalign -P 16`) with multi-scheme APK signing (`v1 + v2 + v3`) and R8/ProGuard keep rules.
-- **Gemini `gemini-3.5-flash-lite` Default & 70-Page Checkpoints**: Priority/Round-Robin/Concurrent routing, one-tap presets, and atomic per-page resume up to 70 pages.
+- **Multi-Key Pool, Circuit Breaker & Telemetry**: Priority/Round-Robin/Concurrent routing, per-key RPM quota tracking, staggered request queue, exponential backoff retries, pause/resume/cancel controls, and secret sanitization.
+- **Gemini `gemini-3.5-flash-lite` Default & 70-Page Checkpoints**: Structured JSON extraction, editable Slide Studio (`16:9`), scientific diagram rendering, and real `.pptx` + RTL `.pdf` export.
