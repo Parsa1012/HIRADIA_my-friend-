@@ -220,7 +220,7 @@ class AnalysisForegroundService : Service() {
                     return START_NOT_STICKY
                 }
                 startForegroundWithNotification(
-                    title = "تحلیل علمی هیرادیا",
+                    title = "تحلیل علمی و ساخت PDF هیرادیا",
                     content = if (intent.action == ACTION_RESUME) "در حال ازسرگیری پردازش..." else "در حال آماده‌سازی پردازش پس‌زمینه...",
                     percent = app.analysisCoordinator.status.value.progressPercent,
                     indeterminate = true,

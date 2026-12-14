@@ -39,47 +39,47 @@ fun HelpScreen(uiLanguage: UiLanguage) {
     val isFa = uiLanguage == UiLanguage.FA
 
     val workflowItems = if (isFa) listOf(
-        "بارگذاری اسناد درسی (PDF، DOCX، PPTX یا تصویر صفحات کتاب)",
+        "بارگذاری اسناد درسی (PDF، DOCX یا تصویر صفحات کتاب و جزوه)",
         "استخراج متن، جداول، معادلات و تصاویر + تشخیص اسکن کم‌کیفیت",
-        "بررسی و ویرایش ساختار رئوس مطالب علمی پیش از ساخت اسلاید",
-        "تنظیم سبک نگارش (دانشگاهی/آموزشی/نکته‌محور)، تم بصری و زبان خروجی",
-        "بازنویسی دقیق علمی با حفظ واژگان فارسی، انگلیسی و لاتین",
-        "بهبود دیاگرام‌های اصلی یا تولید تصویرسازی علمی آموزشی با مقایسه قبل و بعد",
-        "مونتاژ خودکار اسلایدها با چیدمان استاندارد ۱۶:۹ و فونت فارسی",
-        "پیش‌نمایش و ویرایش کامل اسلایدها همراه با واگرد/ازنو و بازتولید تک‌اسلاید",
-        "کنترل کیفیت علمی خودکار (QC) برای تطبیق با منبع و کشف ابهام‌ها",
-        "خروجی واقعی پاورپوینت قابل ویرایش (.pptx) و PDF (اسلاید و جزوه ویراستاری‌شده)"
+        "تحلیل سریع علمی و استخراج رئوس مطالب با زنجیره ۷ مدل جمنای و چرخش خودکار کلیدها",
+        "تنظیم سبک صفحه‌آرایی PDF (جزوه آکادمیک / خلاصه امتحانی / گزارش مصور) و سطح فشرده‌سازی",
+        "بازنویسی دقیق علمی با حفظ واژگان فارسی، انگلیسی، فرمول‌های یونی‌کد و اصطلاحات لاتین",
+        "جستجو و دریافت تصاویر علمی واقعی از وب (Wikimedia / Wikipedia) در کنار تصویرسازی هوش مصنوعی",
+        "امکان بازسازی و شفاف‌سازی دیاگرام‌های اصلی منبع با مقایسه قبل و بعد",
+        "ویرایش کامل بخش‌های PDF در کارگاه پیش‌نمایش همراه با واگرد/ازنو و بازتولید تک‌بخش",
+        "کنترل کیفیت علمی خودکار (QC) برای تطبیق با منبع و شناسایی بخش‌های نیازمند بررسی",
+        "تولید و فشرده‌سازی خودکار فایل نهایی PDF با نمایش درصد کاهش حجم و ذخیره یا اشتراک‌گذاری"
     ) else listOf(
-        "Upload academic source files (PDF, DOCX, PPTX, JPG, JPEG, PNG).",
+        "Upload academic source files (PDF, DOCX, JPG, JPEG, PNG).",
         "Extract pages, tables, equations, and visuals with scan-quality alerts.",
-        "Review and edit the Gemini-extracted scientific outline before generation.",
-        "Configure depth, writing mode, visual theme, image strategy, and language.",
-        "Rewrite content accurately preserving Persian, English, and Latin terminology.",
-        "Generate educational illustrations or enhance diagrams with Before/After comparison.",
-        "Assemble widescreen 16:9 academic slide layouts with source page citations.",
-        "Edit titles, bullets, captions, layouts, and regenerate single slides with Undo/Redo.",
-        "Run automated Quality Control (QC) to flag omissions, overflows, or missing refs.",
-        "Export genuine editable .pptx and high-res .pdf (Presentation & Editorial Study Notes)."
+        "Extract clean scientific sections using the 7-model Gemini fallback chain & multi-key pool.",
+        "Configure PDF layout mode (Editorial Handbook, Compact Exam Notes, Illustrated) & compression.",
+        "Rewrite academic content accurately preserving Persian, English, formulas, and Latin terms.",
+        "Combine real scientific photos from Wikimedia/Wikipedia with AI educational illustrations.",
+        "Reconstruct blurry textbook diagrams with side-by-side Before/After verification.",
+        "Refine every PDF section in PDF Studio with live A4 preview, Undo/Redo, and web image picker.",
+        "Run automated Quality Control (QC) to flag omissions, dense sections, or missing citations.",
+        "Generate and auto-compress crisp A4 PDF documents with real size-reduction badges."
     )
 
     val accuracyRules = if (isFa) listOf(
         "هیچ حقیقت علمی یا مرجع پژوهشی جعلی توسط مدل تولید نمی‌شود.",
         "نام‌های علمی، اصطلاحات لاتین، واحدها و فرمول‌ها عیناً حفظ می‌شوند.",
         "بخش‌های مبهم یا ناخوانای اسکن با برچسب عدم قطعیت علامت‌گذاری می‌شوند.",
-        "هیچ تصویرسازی هوش مصنوعی به‌عنوان عکس میکروسکوپی واقعی معرفی نمی‌شود.",
-        "ردیابی منبع و شماره صفحه در تمام اسلایدها حفظ می‌شود."
+        "منبع تصاویر وب (Wikimedia/Wikipedia) و برچسب تصاویر هوش مصنوعی به‌روشنی درج می‌شوند.",
+        "ردیابی منبع و شماره صفحه در تمام بخش‌های PDF حفظ می‌شود."
     ) else listOf(
         "Never invent scientific facts, anatomical structures, or fabricated citations.",
         "Preserve Latin taxonomy, units, chemical/math formulas, and source meanings.",
         "Mark blurry or ambiguous source passages as uncertain rather than guessing.",
-        "Clearly label AI-generated illustrations as educational visuals, never real micrographs.",
-        "Maintain source page traceability across slides and study notes."
+        "Attribute web scientific photos cleanly and distinguish AI illustrations from micrographs.",
+        "Maintain source page traceability across all A4 PDF sections."
     )
 
     val privacyNote = if (isFa) {
-        "اسناد آپلودشده و تاریخچه پروژه‌ها به‌صورت محلی در حافظه امن دستگاه (Room) نگهداری می‌شوند. کلیدهای Gemini API شما در استخر چندکلیدی تنظیمات، به‌صورت رمزنگاری‌شده (Android Keystore AES-256) روی دستگاه ذخیره شده و درخواست‌های تحلیل علمی به‌صورت مستقیم و موازی با چرخش خودکار در زمان محدودیت نرخ (429) اجرا می‌شوند."
+        "اسناد آپلودشده و تاریخچه پروژه‌ها به‌صورت محلی در حافظه امن دستگاه (Room) نگهداری می‌شوند. کلیدهای Gemini API شما در استخر چندکلیدی تنظیمات، به‌صورت رمزنگاری‌شده (Android Keystore AES-256) روی دستگاه ذخیره شده و درخواست‌های تحلیل علمی به‌صورت مستقیم و موازی با چرخش خودکار بین ۷ مدل جمنای اجرا می‌شوند."
     } else {
-        "Uploaded documents, project drafts, and exports remain stored locally on your device using Room and private app storage. Your Gemini API keys in the Multi-API Key Pool are encrypted on-device via Android Keystore (AES-256-GCM) and used directly for concurrent page analysis with automatic 429 cooldown rotation."
+        "Uploaded documents, project drafts, and PDF exports remain stored locally on your device using Room and private app storage. Your Gemini API keys in the Multi-API Key Pool are encrypted on-device via Android Keystore (AES-256-GCM) and rotated across 7 Gemini models with automatic 429 cooldown protection."
     }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {

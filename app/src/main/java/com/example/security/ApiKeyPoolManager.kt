@@ -41,7 +41,9 @@ object GeminiModelCatalog {
         val titleFa: String,
         val titleEn: String,
         val subtitleFa: String,
-        val subtitleEn: String
+        val subtitleEn: String,
+        val tierFa: String = "",
+        val tierEn: String = ""
     )
 
     val supportedTextModels: List<ModelOption> = listOf(
@@ -49,33 +51,85 @@ object GeminiModelCatalog {
             id = "gemini-3.5-flash-lite",
             titleFa = "gemini-3.5-flash-lite (پیش‌فرض)",
             titleEn = "gemini-3.5-flash-lite (Default)",
-            subtitleFa = "سریع، جدید، پایدار و اقتصادی برای پردازش صفحات متعدد",
-            subtitleEn = "Fast, modern, and cost-efficient for multi-page documents"
+            subtitleFa = "سریع، پایدار و اقتصادی برای پردازش اسناد و جزوه‌های چندصفحه‌ای",
+            subtitleEn = "Fast, economical workhorse for multi-page documents and outlines",
+            tierFa = "سریع و اقتصادی",
+            tierEn = "Fast Lite"
         ),
         ModelOption(
-            id = "gemini-2.5-flash",
-            titleFa = "gemini-2.5-flash",
-            titleEn = "gemini-2.5-flash",
-            subtitleFa = "دقت بالا در استخراج جداول، فرمول‌ها و دیاگرام‌ها",
-            subtitleEn = "High precision for complex tables, equations, and diagrams"
+            id = "gemini-3-flash-preview",
+            titleFa = "gemini-3-flash-preview",
+            titleEn = "gemini-3-flash-preview",
+            subtitleFa = "مدل سریع نسل ۳ با درک چندرسانه‌ای روان برای صفحات عکس‌دار",
+            subtitleEn = "Gemini 3 Flash preview with agile multimodal page comprehension",
+            tierFa = "نسل ۳ سریع",
+            tierEn = "Gen 3 Flash"
         ),
         ModelOption(
-            id = "gemini-2.5-pro",
-            titleFa = "gemini-2.5-pro",
-            titleEn = "gemini-2.5-pro",
-            subtitleFa = "استدلال عمیق علمی برای متون تخصصی سنگین",
-            subtitleEn = "Deep scientific reasoning for dense academic sources"
+            id = "gemini-3.8-flash",
+            titleFa = "gemini-3.8-flash",
+            titleEn = "gemini-3.8-flash",
+            subtitleFa = "مدل استاندارد Flash با دقت بالا در استخراج جداول، فرمول‌ها و متن علمی",
+            subtitleEn = "Production Flash balancing speed and precision for tables & formulas",
+            tierFa = "دقیق و متعادل",
+            tierEn = "Balanced"
+        ),
+        ModelOption(
+            id = "gemini-3.1-pro-preview",
+            titleFa = "gemini-3.1-pro-preview",
+            titleEn = "gemini-3.1-pro-preview",
+            subtitleFa = "استدلال علمی عمیق Pro برای متون تخصصی سنگین، واکنش‌ها و اثبات‌ها",
+            subtitleEn = "High-precision Pro reasoning for dense technical & mathematical texts",
+            tierFa = "تحلیل عمیق Pro",
+            tierEn = "Pro Reasoning"
+        ),
+        ModelOption(
+            id = "gemini-4-hydrogen",
+            titleFa = "gemini-4-hydrogen",
+            titleEn = "gemini-4-hydrogen",
+            subtitleFa = "مدل پرسرعت نسل ۴ برای ساختاردهی تمیز و بازنویسی پیاپی بخش‌های PDF",
+            subtitleEn = "Gemini 4 fast tier for clean structured academic note generation",
+            tierFa = "نسل ۴ • چابک",
+            tierEn = "Gen 4 • Fast"
+        ),
+        ModelOption(
+            id = "gemini-4-neon",
+            titleFa = "gemini-4-neon",
+            titleEn = "gemini-4-neon",
+            subtitleFa = "مدل متعادل نسل ۴ با کیفیت نگارشی نزدیک به پرچمدار و سرعت بسیار خوب",
+            subtitleEn = "Gemini 4 high-throughput tier combining deep insight with speed",
+            tierFa = "نسل ۴ • هوشمند",
+            tierEn = "Gen 4 • Smart"
+        ),
+        ModelOption(
+            id = "gemini-4-carbon",
+            titleFa = "gemini-4-carbon",
+            titleEn = "gemini-4-carbon",
+            subtitleFa = "پرچمدار نسل ۴ برای پیچیده‌ترین منابع علمی، تحلیل تطبیقی و ممیزی کیفیت",
+            subtitleEn = "Gemini 4 flagship model for complex scientific synthesis and QC audits",
+            tierFa = "نسل ۴ • پرچمدار",
+            tierEn = "Gen 4 • Flagship"
         )
+    )
+
+    private val legacyModelMap = mapOf(
+        "gemini-2.5-flash-lite" to "gemini-3.5-flash-lite",
+        "gemini-2.5-flash" to "gemini-3.8-flash",
+        "gemini-2.5-pro" to "gemini-3.1-pro-preview"
     )
 
     fun isValidTextModel(modelId: String): Boolean =
         supportedTextModels.any { it.id == modelId }
 
-    fun normalizeModel(modelId: String?): String =
-        if (modelId != null && isValidTextModel(modelId)) modelId else DEFAULT_TEXT_MODEL
+    fun normalizeModel(modelId: String?): String {
+        val clean = modelId?.trim().orEmpty()
+        if (clean.isBlank()) return DEFAULT_TEXT_MODEL
+        val mapped = legacyModelMap[clean] ?: clean
+        return if (isValidTextModel(mapped)) mapped else DEFAULT_TEXT_MODEL
+    }
 
     /**
-     * Ordered list of valid non-deprecated models starting with [primaryModel].
+     * Ordered list of valid active models starting with [primaryModel].
      */
     fun fallbackChainFor(primaryModel: String): List<String> {
         val primary = normalizeModel(primaryModel)
@@ -90,7 +144,8 @@ object GeminiModelCatalog {
     fun normalizeChain(chain: List<String>, defaultPrimary: String = DEFAULT_TEXT_MODEL): List<String> {
         val clean = chain.mapNotNull { id ->
             val trimmed = id.trim()
-            if (isValidTextModel(trimmed)) trimmed else null
+            val mapped = legacyModelMap[trimmed] ?: trimmed
+            if (isValidTextModel(mapped)) mapped else null
         }.distinct()
         if (clean.isEmpty()) return fallbackChainFor(defaultPrimary)
         val remaining = supportedTextModels.map { it.id }.filter { it !in clean }

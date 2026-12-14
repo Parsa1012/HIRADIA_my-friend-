@@ -15,17 +15,16 @@ import android.text.TextPaint
 import androidx.core.content.res.ResourcesCompat
 import com.example.R
 import com.example.model.DeckLanguage
+import com.example.model.PdfSectionItem
 import com.example.model.PresentationStyle
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
 import java.io.File
 import java.io.FileOutputStream
 import java.util.UUID
 
 /**
  * Generates clean, high-resolution (1080x840) schematic scientific diagrams directly from
- * a slide's verified extracted concepts, process steps, or comparison matrices whenever
- * a slide benefits from a structured diagram or cloud image synthesis is unavailable.
+ * a PDF section's verified extracted concepts, process steps, or comparison matrices whenever
+ * a section benefits from a structured diagram or cloud/web image synthesis is unavailable.
  */
 class ScientificDiagramRenderer(private val context: Context) {
 
@@ -39,15 +38,15 @@ class ScientificDiagramRenderer(private val context: Context) {
         return dir
     }
 
-    fun renderSlideSchematic(
-        slide: SlideItem,
+    fun renderSectionSchematic(
+        section: PdfSectionItem,
         style: PresentationStyle,
         language: DeckLanguage
     ): String? {
-        val hasProcess = slide.processSteps.isNotEmpty()
-        val hasTable = slide.tableHeaders.isNotEmpty() && slide.tableRows.isNotEmpty()
-        val hasConcepts = slide.bullets.isNotEmpty() || slide.bilingualTerms.isNotEmpty()
-        if (!hasProcess && !hasTable && !hasConcepts && slide.bodyParagraph.isBlank()) return null
+        val hasProcess = section.processSteps.isNotEmpty()
+        val hasTable = section.tableHeaders.isNotEmpty() && section.tableRows.isNotEmpty()
+        val hasConcepts = section.bullets.isNotEmpty() || section.bilingualTerms.isNotEmpty()
+        if (!hasProcess && !hasTable && !hasConcepts && section.bodyParagraph.isBlank()) return null
 
         val width = 1080
         val height = 840
@@ -63,7 +62,6 @@ class ScientificDiagramRenderer(private val context: Context) {
             val canvas = Canvas(bitmap)
             canvas.drawColor(bg)
 
-            // Subtle scientific dot grid
             val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 color = accent
                 alpha = 32
@@ -78,11 +76,10 @@ class ScientificDiagramRenderer(private val context: Context) {
                 gx += 44f
             }
 
-            // Header badge bar
             val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = primary }
             canvas.drawRoundRect(RectF(36f, 28f, width - 36f, 114f), 22f, 22f, headerPaint)
             val titleLayout = buildRtlSafeLayout(
-                text = slide.title.ifBlank { "نمودار علمی" },
+                text = section.title.ifBlank { "نمودار علمی" },
                 widthPx = width - 120,
                 spSize = 27f,
                 color = Color.WHITE,
@@ -95,14 +92,14 @@ class ScientificDiagramRenderer(private val context: Context) {
             canvas.restore()
 
             when {
-                hasProcess -> drawProcessDiagram(canvas, width, height, slide, primary, accent, cardBg, textCol, isRtl)
-                hasTable -> drawMatrixDiagram(canvas, width, height, slide, primary, accent, cardBg, textCol, isRtl)
-                else -> drawConceptMap(canvas, width, height, slide, primary, accent, cardBg, textCol, isRtl)
+                hasProcess -> drawProcessDiagram(canvas, width, height, section, primary, accent, cardBg, textCol, isRtl)
+                hasTable -> drawMatrixDiagram(canvas, width, height, section, primary, accent, cardBg, textCol, isRtl)
+                else -> drawConceptMap(canvas, width, height, section, primary, accent, cardBg, textCol, isRtl)
             }
 
-            val file = File(outputDir(), "diag_${UUID.randomUUID().toString().take(8)}.png")
+            val file = File(outputDir(), "diag_${UUID.randomUUID().toString().take(8)}.jpg")
             FileOutputStream(file).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
             }
             file.absolutePath
         } finally {
@@ -114,14 +111,14 @@ class ScientificDiagramRenderer(private val context: Context) {
         canvas: Canvas,
         width: Int,
         height: Int,
-        slide: SlideItem,
+        section: PdfSectionItem,
         primary: Int,
         accent: Int,
         cardBg: Int,
         textCol: Int,
         isRtl: Boolean
     ) {
-        val steps = slide.processSteps.take(5)
+        val steps = section.processSteps.take(5)
         val topY = 148f
         val availableH = height - topY - 46f
         val gap = 22f
@@ -197,15 +194,15 @@ class ScientificDiagramRenderer(private val context: Context) {
         canvas: Canvas,
         width: Int,
         height: Int,
-        slide: SlideItem,
+        section: PdfSectionItem,
         primary: Int,
         accent: Int,
         cardBg: Int,
         textCol: Int,
         isRtl: Boolean
     ) {
-        val headers = slide.tableHeaders.take(4)
-        val rows = slide.tableRows.take(5)
+        val headers = section.tableHeaders.take(4)
+        val rows = section.tableRows.take(5)
         val cols = headers.size.coerceAtLeast(1)
         val left = 42f
         val totalW = width - 84f
@@ -258,7 +255,7 @@ class ScientificDiagramRenderer(private val context: Context) {
         canvas: Canvas,
         width: Int,
         height: Int,
-        slide: SlideItem,
+        section: PdfSectionItem,
         primary: Int,
         accent: Int,
         cardBg: Int,
@@ -266,14 +263,14 @@ class ScientificDiagramRenderer(private val context: Context) {
         isRtl: Boolean
     ) {
         val items = buildList {
-            slide.bullets.forEach { add(it) }
-            if (isEmpty() && slide.bilingualTerms.isNotEmpty()) {
-                slide.bilingualTerms.forEach { t ->
+            section.bullets.forEach { add(it) }
+            if (isEmpty() && section.bilingualTerms.isNotEmpty()) {
+                section.bilingualTerms.forEach { t ->
                     add("${t.persian.ifBlank { t.english }}: ${t.definition}".trim(':', ' '))
                 }
             }
-            if (isEmpty() && slide.bodyParagraph.isNotBlank()) {
-                slide.bodyParagraph.split('.', '،', '؛').map { it.trim() }.filter { it.length > 8 }.forEach { add(it) }
+            if (isEmpty() && section.bodyParagraph.isNotBlank()) {
+                section.bodyParagraph.split('.', '،', '؛').map { it.trim() }.filter { it.length > 8 }.forEach { add(it) }
             }
         }.take(4)
 
@@ -319,18 +316,16 @@ class ScientificDiagramRenderer(private val context: Context) {
             canvas.drawLine(centerCx, centerCy, r.centerX(), r.centerY(), connectorPaint)
         }
 
-        // Draw central hub
         val hubRect = RectF(centerCx - 165f, centerCy - 84f, centerCx + 165f, centerCy + 84f)
         canvas.drawRoundRect(hubRect, 30f, 30f, hubPaint)
         canvas.drawRoundRect(hubRect, 30f, 30f, hubBorder)
-        val centerText = slide.subtitle.ifBlank { slide.title }.take(70)
+        val centerText = section.subtitle.ifBlank { section.title }.take(70)
         val hubLayout = buildRtlSafeLayout(centerText, 290, 21f, Color.WHITE, true, isRtl, center = true)
         canvas.save()
         canvas.translate(hubRect.left + 20f, centerCy - hubLayout.height / 2f)
         hubLayout.draw(canvas)
         canvas.restore()
 
-        // Draw peripheral concept nodes
         items.forEachIndexed { idx, txt ->
             val r = nodeRects.getOrNull(idx) ?: return@forEachIndexed
             canvas.drawRoundRect(r, 22f, 22f, nodePaint)

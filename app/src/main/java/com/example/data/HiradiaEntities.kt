@@ -8,7 +8,7 @@ data class ProjectEntity(
     @PrimaryKey val id: String,
     val title: String,
     val discipline: String,
-    val slideCount: Int,
+    val sectionCount: Int,
     val documentCount: Int,
     val updatedAt: Long,
     val payloadJson: String
@@ -24,5 +24,7 @@ data class ExportRecordEntity(
     val filePath: String,
     val fileName: String,
     val fileSizeBytes: Long,
+    val originalSizeBytes: Long = fileSizeBytes,
+    val compressionSavedPercent: Int = 0,
     val createdAt: Long
 )

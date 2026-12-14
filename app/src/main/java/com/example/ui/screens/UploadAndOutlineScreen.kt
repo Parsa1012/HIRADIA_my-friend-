@@ -14,7 +14,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -95,8 +94,8 @@ fun UploadAndOutlineScreen(
     onUpdateSection: (OutlineSection) -> Unit,
     onAddSection: () -> Unit,
     onRemoveSection: (String) -> Unit,
-    onGenerateDeck: () -> Unit,
-    failedSlideSectionCount: Int = 0,
+    onGeneratePdfSections: () -> Unit,
+    failedSectionCount: Int = 0,
     onRetryFailedSections: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
@@ -109,7 +108,7 @@ fun UploadAndOutlineScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Project Title + Quick Generation Config Ribbon
+            // Project Title + Quick PDF Generation Config Ribbon
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -135,8 +134,8 @@ fun UploadAndOutlineScreen(
                                 verticalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
+                                MetaPill(if (isFa) project.settings.pdfLayoutMode.titleFa else project.settings.pdfLayoutMode.titleEn)
                                 MetaPill(if (isFa) project.settings.contentLevel.titleFa else project.settings.contentLevel.titleEn)
-                                MetaPill(if (isFa) project.settings.writingStyle.titleFa else project.settings.writingStyle.titleEn)
                                 MetaPill(if (isFa) project.settings.imageStrategy.titleFa else project.settings.imageStrategy.titleEn)
                             }
                             TextButton(onClick = onOpenApiKeysSettings) {
@@ -358,7 +357,7 @@ fun UploadAndOutlineScreen(
                         index = idx + 1,
                         section = section,
                         isFa = isFa,
-                        editTitleLabel = strings.editSlideTitle,
+                        editTitleLabel = strings.editSectionTitle,
                         pagePrefixLabel = strings.sourcePagePrefix,
                         uncertainBadge = strings.uncertainBadge,
                         deleteLabel = strings.deleteLabel,
@@ -396,7 +395,7 @@ fun UploadAndOutlineScreen(
                     }
                 }
 
-                if (failedSlideSectionCount > 0) {
+                if (failedSectionCount > 0) {
                     item {
                         FilledTonalButton(
                             onClick = onRetryFailedSections,
@@ -404,19 +403,19 @@ fun UploadAndOutlineScreen(
                         ) {
                             Icon(Icons.Rounded.WarningAmber, contentDescription = null, tint = ScientificWarning)
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("${strings.retryFailedSections} ($failedSlideSectionCount)")
+                            Text("${strings.retryFailedSections} ($failedSectionCount)")
                         }
                     }
                 }
 
                 item {
                     Button(
-                        onClick = onGenerateDeck,
-                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("generate_deck_button")
+                        onClick = onGeneratePdfSections,
+                        modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp).testTag("generate_pdf_sections_button")
                     ) {
                         Icon(Icons.Rounded.AutoAwesome, contentDescription = null)
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(strings.generateDeckBtn, style = MaterialTheme.typography.titleSmall)
+                        Text(strings.generatePdfSectionsBtn, style = MaterialTheme.typography.titleSmall)
                     }
                 }
             }

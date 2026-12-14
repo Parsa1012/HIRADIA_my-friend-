@@ -62,13 +62,12 @@ class DocumentProcessor(private val context: Context) {
             val mime = context.contentResolver.getType(uri).orEmpty().lowercase()
             val ext = name.substringAfterLast('.', "").lowercase()
             val format = detectFormat(ext, mime)
-                ?: error("Unsupported format for '$name'. Allowed: PDF, DOCX, PPTX, JPG, JPEG, PNG.")
+                ?: error("Unsupported format for '$name'. Allowed: PDF, DOCX, JPG, JPEG, PNG.")
 
             onProgress("Extracting $name...")
             when (format) {
                 DocFormat.PDF -> processPdf(uri, name, mime, size, onProgress)
                 DocFormat.DOCX -> processDocx(uri, name, mime, size, onProgress)
-                DocFormat.PPTX -> processPptx(uri, name, mime, size, onProgress)
                 DocFormat.IMAGE -> processImage(uri, name, mime, size)
             }
         }
@@ -77,7 +76,6 @@ class DocumentProcessor(private val context: Context) {
     private fun detectFormat(ext: String, mime: String): DocFormat? = when {
         ext == "pdf" || mime == "application/pdf" -> DocFormat.PDF
         ext == "docx" || mime.contains("wordprocessingml") -> DocFormat.DOCX
-        ext == "pptx" || mime.contains("presentationml") -> DocFormat.PPTX
         ext in listOf("jpg", "jpeg", "png") || mime.startsWith("image/") -> DocFormat.IMAGE
         else -> null
     }
@@ -245,66 +243,6 @@ class DocumentProcessor(private val context: Context) {
         )
     }
 
-    private suspend fun processPptx(
-        uri: Uri,
-        name: String,
-        mime: String,
-        size: Long,
-        onProgress: (String) -> Unit
-    ): UploadedDocItem {
-        val slideTexts = sortedMapOf<Int, String>()
-        val embeddedImages = mutableListOf<String>()
-
-        context.contentResolver.openInputStream(uri)?.use { raw ->
-            ZipInputStream(raw).use { zip ->
-                var entry = zip.nextEntry
-                while (entry != null) {
-                    currentCoroutineContext().ensureActive()
-                    val entryName = entry.name
-                    val slideMatch = Regex("ppt/slides/slide(\\d+)\\.xml").matchEntire(entryName)
-                    if (slideMatch != null) {
-                        val slideNum = slideMatch.groupValues[1].toIntOrNull() ?: 0
-                        onProgress("Reading PPTX slide $slideNum...")
-                        slideTexts[slideNum] = parsePptxSlideXml(zip)
-                    } else if (entryName.startsWith("ppt/media/") &&
-                        isSupportedImageName(entryName) &&
-                        embeddedImages.size < MAX_EMBEDDED_IMAGES
-                    ) {
-                        saveZipImage(zip, "pptx")?.let { embeddedImages += it }
-                    }
-                    zip.closeEntry()
-                    entry = zip.nextEntry
-                }
-            }
-        } ?: error("Unable to open PPTX stream.")
-
-        val combined = buildString {
-            slideTexts.forEach { (num, body) ->
-                appendLine("[Slide $num]")
-                appendLine(body)
-                appendLine()
-            }
-        }.trim()
-
-        val snippets = slideTexts.entries.take(70).map { (num, body) ->
-            "Slide $num: ${body.replace('\n', ' ').take(140)}"
-        }
-
-        return UploadedDocItem(
-            uriString = uri.toString(),
-            name = name,
-            mimeType = mime,
-            sizeBytes = size,
-            format = DocFormat.PPTX,
-            pageCount = max(1, slideTexts.size),
-            extractedText = combined.ifBlank { "PPTX presentation with ${embeddedImages.size} media assets." },
-            pageSnippets = snippets,
-            pageImagePaths = embeddedImages,
-            isScannedOrLowQuality = combined.length < 40,
-            qualityWarning = if (combined.length < 40) "Low text density detected in PPTX; check slide images." else null
-        )
-    }
-
     private fun processImage(
         uri: Uri,
         name: String,
@@ -380,23 +318,6 @@ class DocumentProcessor(private val context: Context) {
             event = parser.next()
         }
         return sb.toString().replace(Regex("\n{3,}"), "\n\n")
-    }
-
-    private fun parsePptxSlideXml(stream: InputStream): String {
-        val parser = Xml.newPullParser()
-        parser.setFeature(XmlPullParser.FEATURE_PROCESS_NAMESPACES, false)
-        parser.setInput(stream, "UTF-8")
-        val sb = StringBuilder()
-        var event = parser.eventType
-        while (event != XmlPullParser.END_DOCUMENT) {
-            if (event == XmlPullParser.START_TAG && parser.name == "a:t") {
-                sb.append(parser.nextText()).append(' ')
-            } else if (event == XmlPullParser.END_TAG && parser.name == "a:p") {
-                sb.append('\n')
-            }
-            event = parser.next()
-        }
-        return sb.toString().trim()
     }
 
     private fun saveZipImage(zip: ZipInputStream, prefix: String): String? {

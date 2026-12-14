@@ -23,11 +23,12 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Share
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -51,7 +52,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.localization.LocalAppStrings
-import com.example.localization.LocalAppStrings as StringsProvider
+import com.example.localization.UiLanguage
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
@@ -63,20 +64,22 @@ import com.example.ui.theme.ScientificWarning
 @Composable
 fun QualityAndExportScreen(
     project: HiradiaProject,
+    uiLanguage: UiLanguage,
     exportHistory: List<ExportRecord>,
     documentProcessor: DocumentProcessor,
     onRunQualityControl: () -> Unit,
-    onJumpToSlide: (Int) -> Unit,
-    onExportPptx: () -> Unit,
-    onExportPresentationPdf: () -> Unit,
-    onExportStudyNotesPdf: () -> Unit,
+    onJumpToSection: (Int) -> Unit,
+    onExportHandbookPdf: () -> Unit,
+    onExportCompactPdf: () -> Unit,
+    onExportIllustratedPdf: () -> Unit,
     onSaveRecordToDevice: (ExportRecord) -> Unit,
     onShareRecord: (ExportRecord) -> Unit,
     onDeleteExportRecord: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
-    val isFa = strings.navDashboard == "داشبورد"
+    val isFa = uiLanguage == UiLanguage.FA
     val qc = project.qcReport
+    val compression = project.settings.pdfCompressionLevel
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -149,7 +152,7 @@ fun QualityAndExportScreen(
 
                         Button(
                             onClick = onRunQualityControl,
-                            enabled = project.slides.isNotEmpty(),
+                            enabled = project.sections.isNotEmpty(),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("run_qc_button")
                         ) {
@@ -227,15 +230,15 @@ fun QualityAndExportScreen(
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
                                         Text(
-                                            text = "${issue.category} • Slide ${issue.slideIndex + 1}",
+                                            text = "${issue.category} • ${if (isFa) "بخش" else "Section"} ${issue.sectionIndex + 1}",
                                             style = MaterialTheme.typography.labelMedium,
                                             fontWeight = FontWeight.Bold,
                                             color = accent,
                                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
-                                    TextButton(onClick = { onJumpToSlide(issue.slideIndex) }) {
-                                        Text(if (isFa) "اسلاید ${issue.slideIndex + 1}" else "Slide ${issue.slideIndex + 1}")
+                                    TextButton(onClick = { onJumpToSection(issue.sectionIndex) }) {
+                                        Text(if (isFa) "بخش ${issue.sectionIndex + 1}" else "Section ${issue.sectionIndex + 1}")
                                     }
                                 }
                                 Text(issue.message, style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.Medium)
@@ -252,58 +255,85 @@ fun QualityAndExportScreen(
                 }
             }
 
-            // 3 Distinct Export Format Cards
+            // Active Automatic PDF Compression Status Pill + 3 PDF Output Modes
             item {
-                Text(
-                    text = if (isFa) "خروجی‌های استاندارد علمی" else "Academic Export Studio",
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = if (isFa) "خروجی‌های استاندارد PDF علمی" else "Academic PDF Export Studio",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Surface(
+                        color = ScientificSuccess.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, ScientificSuccess.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Rounded.Compress, contentDescription = null, tint = ScientificSuccess, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = if (isFa) {
+                                    "${strings.compressionSavedLabel}: ${compression.titleFa} (بهینه‌سازی خودکار تصاویر و صفحات A4)"
+                                } else {
+                                    "${strings.compressionSavedLabel}: ${compression.titleEn} (Auto image & page optimization)"
+                                },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = ScientificSuccess,
+                                fontWeight = FontWeight.SemiBold,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
             }
 
             item {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     ExportFormatOptionCard(
-                        icon = Icons.Rounded.Slideshow,
-                        badge = "PPTX • 16:9",
-                        title = strings.exportPptxBtn,
-                        subtitle = if (isFa) "فایل پاورپوینت کاملاً قابل ویرایش همراه با جداول، یادداشت سخنران و تصاویر علمی"
-                        else "Fully editable OpenXML PowerPoint deck with tables, diagrams, and speaker notes",
-                        buttonLabel = strings.exportPptxBtn,
-                        isPrimary = true,
-                        enabled = project.slides.isNotEmpty(),
-                        testTag = "export_pptx_button",
-                        onClick = onExportPptx
-                    )
-                    ExportFormatOptionCard(
                         icon = Icons.Rounded.PictureAsPdf,
-                        badge = "PDF • SLIDES",
-                        title = strings.exportPresentationPdfBtn,
-                        subtitle = if (isFa) "نسخه چاپی و ارائه‌ای اسلایدها با صفحه‌آرایی ۱۶:۹ و فونت فارسی خوانا"
-                        else "Crisp 16:9 presentation PDF preserving bilingual RTL/LTR typography and diagrams",
-                        buttonLabel = strings.exportPresentationPdfBtn,
-                        isPrimary = false,
-                        enabled = project.slides.isNotEmpty(),
-                        testTag = "export_slides_pdf_button",
-                        onClick = onExportPresentationPdf
+                        badge = "A4 • HANDBOOK",
+                        title = strings.exportHandbookPdfBtn,
+                        subtitle = if (isFa) "جزوه آکادمیک منسجم شامل چکیده، اهداف یادگیری، تیترهای شماره‌دار، جداول، فرمول‌ها و تصاویر علمی با فشرده‌سازی خودکار"
+                        else "Editorial A4 academic handbook with abstract, objectives, formulas, tables, web/AI visuals & auto-compression",
+                        buttonLabel = strings.exportHandbookPdfBtn,
+                        isPrimary = true,
+                        enabled = project.sections.isNotEmpty(),
+                        testTag = "export_handbook_pdf_button",
+                        onClick = onExportHandbookPdf
                     )
                     ExportFormatOptionCard(
                         icon = Icons.Rounded.AutoStories,
-                        badge = "PDF • EDITORIAL",
-                        title = strings.exportStudyNotesPdfBtn,
-                        subtitle = if (isFa) "جزوه علمی ویراستاری‌شده شامل چکیده، اهداف یادگیری، تیترهای شماره‌دار، جداول و واژه‌نامه"
-                        else "Editorial A4 study notes PDF with executive abstract, objectives, tables & glossary",
-                        buttonLabel = strings.exportStudyNotesPdfBtn,
+                        badge = "A4 • COMPACT",
+                        title = strings.exportCompactPdfBtn,
+                        subtitle = if (isFa) "نسخه فشرده و نکته‌محور برای مرور سریع امتحان با حداکثر تراکم مطالب در هر صفحه A4"
+                        else "High-yield A4 exam revision layout packing key points and equations efficiently",
+                        buttonLabel = strings.exportCompactPdfBtn,
+                        isPrimary = false,
+                        enabled = project.sections.isNotEmpty(),
+                        testTag = "export_compact_pdf_button",
+                        onClick = onExportCompactPdf
+                    )
+                    ExportFormatOptionCard(
+                        icon = Icons.Rounded.Image,
+                        badge = "A4 • ILLUSTRATED",
+                        title = strings.exportIllustratedPdfBtn,
+                        subtitle = if (isFa) "گزارش مصور علمی با نمایش برجسته تصاویر دریافت‌شده از وب، دیاگرام‌های AI و زیرنویس‌های تشریحی"
+                        else "Visual-forward scientific PDF placing web photos and AI schematics prominently beneath headings",
+                        buttonLabel = strings.exportIllustratedPdfBtn,
                         isPrimary = false,
                         useOutlined = true,
-                        enabled = project.slides.isNotEmpty(),
-                        testTag = "export_notes_pdf_button",
-                        onClick = onExportStudyNotesPdf
+                        enabled = project.sections.isNotEmpty(),
+                        testTag = "export_illustrated_pdf_button",
+                        onClick = onExportIllustratedPdf
                     )
                 }
             }
 
-            // Export History
+            // Export History with Compression Savings Badge
             item {
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(strings.exportHistoryTitle, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
@@ -348,7 +378,7 @@ fun QualityAndExportScreen(
                                     )
                                 }
                                 Spacer(modifier = Modifier.width(10.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
                                         text = rec.fileName,
                                         style = MaterialTheme.typography.titleSmall,
@@ -356,11 +386,33 @@ fun QualityAndExportScreen(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "${rec.projectTitle} • ${documentProcessor.formatSize(rec.fileSizeBytes)}",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "${rec.projectTitle} • ${documentProcessor.formatSize(rec.fileSizeBytes)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (rec.compressionSavedPercent > 0) {
+                                            Surface(
+                                                color = ScientificSuccess.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (isFa) "${rec.compressionSavedPercent}% فشرده‌تر" else "-${rec.compressionSavedPercent}% compressed",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = ScientificSuccess,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                                 IconButton(onClick = { onDeleteExportRecord(rec.id) }, modifier = Modifier.size(48.dp)) {
                                     Icon(Icons.Rounded.DeleteOutline, contentDescription = strings.deleteLabel, tint = MaterialTheme.colorScheme.error)

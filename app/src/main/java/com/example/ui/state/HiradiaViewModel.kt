@@ -7,19 +7,22 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.HiradiaApplication
 import com.example.ai.ScientificDiagramRenderer
+import com.example.ai.WebImageCandidate
 import com.example.ai.sanitizeSensitiveMessage
 import com.example.export.PdfExporter
-import com.example.export.PptxExporter
 import com.example.localization.UiLanguage
-import com.example.model.ImageStrategy
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
+import com.example.model.ImageSourceType
+import com.example.model.ImageStrategy
 import com.example.model.OutlineSection
+import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PdfSectionItem
+import com.example.model.PdfSectionLayout
 import com.example.model.ProjectSettings
 import com.example.model.QualityControlReport
 import com.example.model.ScientificOutline
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
+import com.example.model.UploadedDocItem
 import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyEntry
 import com.example.security.EnginePreset
@@ -41,7 +44,6 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import java.io.File
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -66,7 +68,6 @@ class HiradiaViewModel(
     private val aiEngine = app.aiEngine
     private val analysisCoordinator = app.analysisCoordinator
     private val diagramRenderer = ScientificDiagramRenderer(application)
-    private val pptxExporter = PptxExporter(application)
     private val pdfExporter = PdfExporter(application)
 
     val uiLanguage: StateFlow<UiLanguage> = repository.uiLanguage
@@ -88,8 +89,8 @@ class HiradiaViewModel(
     private val _currentProject = MutableStateFlow(HiradiaProject())
     val currentProject: StateFlow<HiradiaProject> = _currentProject.asStateFlow()
 
-    private val _selectedSlideIndex = MutableStateFlow(0)
-    val selectedSlideIndex: StateFlow<Int> = _selectedSlideIndex.asStateFlow()
+    private val _selectedSectionIndex = MutableStateFlow(0)
+    val selectedSectionIndex: StateFlow<Int> = _selectedSectionIndex.asStateFlow()
 
     private val _taskState = MutableStateFlow<TaskUiState>(TaskUiState.Idle)
     val taskState: StateFlow<TaskUiState> = _taskState.asStateFlow()
@@ -97,8 +98,8 @@ class HiradiaViewModel(
     private val _isTestingAllKeys = MutableStateFlow(false)
     val isTestingAllKeys: StateFlow<Boolean> = _isTestingAllKeys.asStateFlow()
 
-    private val undoStack = ArrayDeque<List<SlideItem>>()
-    private val redoStack = ArrayDeque<List<SlideItem>>()
+    private val undoStack = ArrayDeque<List<PdfSectionItem>>()
+    private val redoStack = ArrayDeque<List<PdfSectionItem>>()
 
     private val _canUndo = MutableStateFlow(false)
     val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
@@ -106,12 +107,19 @@ class HiradiaViewModel(
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
 
-    private val _failedSlideSectionIds = MutableStateFlow<List<String>>(emptyList())
-    val failedSlideSectionIds: StateFlow<List<String>> = _failedSlideSectionIds.asStateFlow()
+    private val _failedPdfSectionIds = MutableStateFlow<List<String>>(emptyList())
+    val failedPdfSectionIds: StateFlow<List<String>> = _failedPdfSectionIds.asStateFlow()
+
+    private val _webImageResults = MutableStateFlow<List<WebImageCandidate>>(emptyList())
+    val webImageResults: StateFlow<List<WebImageCandidate>> = _webImageResults.asStateFlow()
+
+    private val _isSearchingWebImages = MutableStateFlow(false)
+    val isSearchingWebImages: StateFlow<Boolean> = _isSearchingWebImages.asStateFlow()
 
     private var activeJob: Job? = null
     private var visualBatchJob: Job? = null
-    private var lastUndoSlideId: String? = null
+    private var webSearchJob: Job? = null
+    private var lastUndoSectionId: String? = null
     private var lastUndoTimestampMs: Long = 0L
 
     init {
@@ -363,6 +371,8 @@ class HiradiaViewModel(
         activeJob = null
         visualBatchJob?.cancel()
         visualBatchJob = null
+        webSearchJob?.cancel()
+        webSearchJob = null
         AnalysisForegroundService.requestCancel(getApplication())
         viewModelScope.launch {
             apiKeyPool.releaseAllInFlight()
@@ -392,13 +402,16 @@ class HiradiaViewModel(
         activeJob = null
         visualBatchJob?.cancel()
         visualBatchJob = null
+        webSearchJob?.cancel()
+        webSearchJob = null
         undoStack.clear()
         redoStack.clear()
-        lastUndoSlideId = null
+        lastUndoSectionId = null
         refreshUndoFlags()
-        _failedSlideSectionIds.value = emptyList()
-        _selectedSlideIndex.value = 0
-        val defaultTitle = if (uiLanguage.value == UiLanguage.FA) "پروژه علمی جدید" else "New Academic Project"
+        _failedPdfSectionIds.value = emptyList()
+        _webImageResults.value = emptyList()
+        _selectedSectionIndex.value = 0
+        val defaultTitle = if (uiLanguage.value == UiLanguage.FA) "جزوه علمی جدید" else "New Academic PDF Project"
         _currentProject.value = HiradiaProject(title = defaultTitle)
         _taskState.value = TaskUiState.Idle
     }
@@ -408,12 +421,15 @@ class HiradiaViewModel(
         activeJob = null
         visualBatchJob?.cancel()
         visualBatchJob = null
+        webSearchJob?.cancel()
+        webSearchJob = null
         undoStack.clear()
         redoStack.clear()
-        lastUndoSlideId = null
+        lastUndoSectionId = null
         refreshUndoFlags()
-        _failedSlideSectionIds.value = emptyList()
-        _selectedSlideIndex.value = 0
+        _failedPdfSectionIds.value = emptyList()
+        _webImageResults.value = emptyList()
+        _selectedSectionIndex.value = 0
         _currentProject.value = project
         _taskState.value = TaskUiState.Idle
     }
@@ -448,9 +464,13 @@ class HiradiaViewModel(
         visualBatchJob = null
         val targetProjectId = _currentProject.value.id
         activeJob = viewModelScope.launch {
-            _taskState.value = TaskUiState.Running("Extracting documents...", 0.1f)
+            val isFa = uiLanguage.value == UiLanguage.FA
+            _taskState.value = TaskUiState.Running(
+                if (isFa) "در حال استخراج متن و صفحات اسناد..." else "Extracting documents...",
+                0.1f
+            )
             try {
-                val added = mutableListOf<com.example.model.UploadedDocItem>()
+                val added = mutableListOf<UploadedDocItem>()
                 val errors = mutableListOf<String>()
                 uris.forEachIndexed { idx, uri ->
                     val frac = (idx + 1).toFloat() / uris.size.toFloat()
@@ -473,7 +493,9 @@ class HiradiaViewModel(
                 if (errors.isNotEmpty()) {
                     _taskState.value = TaskUiState.Error(errors.joinToString("\n"))
                 } else if (added.isNotEmpty()) {
-                    _taskState.value = TaskUiState.Success("Imported ${added.size} file(s).")
+                    _taskState.value = TaskUiState.Success(
+                        if (isFa) "${added.size} فایل آماده تحلیل علمی شد." else "Imported ${added.size} file(s)."
+                    )
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -493,8 +515,8 @@ class HiradiaViewModel(
         val proj = _currentProject.value
         if (proj.documents.isEmpty()) {
             val msg = if (uiLanguage.value == UiLanguage.FA) {
-                "ابتدا حداقل یک فایل PDF، DOCX، PPTX یا تصویر بارگذاری کنید."
-            } else "Upload at least one PDF, DOCX, PPTX, or image first."
+                "ابتدا حداقل یک فایل PDF، DOCX یا تصویر صفحه کتاب بارگذاری کنید."
+            } else "Upload at least one PDF, DOCX, or image first."
             analysisCoordinator.update { it.copy(isRunning = false, lastError = msg) }
             _taskState.value = TaskUiState.Error(msg)
             return
@@ -543,7 +565,7 @@ class HiradiaViewModel(
         updateOutline(outline.copy(sections = outline.sections.filterNot { it.id == sectionId }))
     }
 
-    fun generateSlidesAndIllustrations(
+    fun generatePdfSectionsAndVisuals(
         forceRefresh: Boolean = false,
         onComplete: () -> Unit = {}
     ) {
@@ -559,19 +581,20 @@ class HiradiaViewModel(
         }
         activeJob?.cancel()
         visualBatchJob?.cancel()
-        _failedSlideSectionIds.value = emptyList()
-        val initialSlidesSnapshot = proj.slides
+        _failedPdfSectionIds.value = emptyList()
+        val initialSectionsSnapshot = proj.sections
+
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال بازنویسی علمی و آماده‌سازی اسلایدها..."
-                else "Rewriting scientific content & assembling slides...",
+                if (isFa) "در حال بازنویسی علمی و تدوین بخش‌های PDF..."
+                else "Rewriting scientific content & structuring PDF sections...",
                 0.08f
             )
             try {
-                pushUndoSnapshot(initialSlidesSnapshot)
+                pushUndoSnapshot(initialSectionsSnapshot)
                 var hasNavigated = false
 
-                val result = aiEngine.generateSlidesFromOutline(
+                val result = aiEngine.generatePdfSectionsFromOutline(
                     outline = outline,
                     settings = proj.settings,
                     docs = proj.documents,
@@ -580,67 +603,61 @@ class HiradiaViewModel(
                     forceRefresh = forceRefresh,
                     onProgress = { prog ->
                         val frac = if (prog.totalBatches > 0) {
-                            (0.10f + 0.72f * (prog.completedBatches.toFloat() / prog.totalBatches.toFloat())).coerceIn(0.10f, 0.85f)
+                            (0.10f + 0.68f * (prog.completedBatches.toFloat() / prog.totalBatches.toFloat())).coerceIn(0.10f, 0.80f)
                         } else 0.25f
                         _taskState.value = TaskUiState.Running(
                             message = if (isFa) prog.stageFa else prog.stageEn,
                             progress = frac
                         )
                     },
-                    onBatchSlidesReady = { orderedSlidesSoFar, _, _ ->
+                    onBatchSectionsReady = { orderedSectionsSoFar, _, _ ->
                         val latestProj = _currentProject.value
-                        if (latestProj.id != proj.id) return@generateSlidesFromOutline
-                        updateAndPersist(latestProj.copy(slides = orderedSlidesSoFar, qcReport = null))
-                        if (!hasNavigated && orderedSlidesSoFar.isNotEmpty()) {
+                        if (latestProj.id != proj.id) return@generatePdfSectionsFromOutline
+                        updateAndPersist(latestProj.copy(sections = orderedSectionsSoFar, qcReport = null))
+                        if (!hasNavigated && orderedSectionsSoFar.isNotEmpty()) {
                             hasNavigated = true
-                            _selectedSlideIndex.value = 0
+                            _selectedSectionIndex.value = 0
                         }
                     }
                 )
 
-                val slides = result.slides
+                val sections = result.sections
                 if (_currentProject.value.id != proj.id) return@launch
-                if (slides.isEmpty()) {
+                if (sections.isEmpty()) {
                     val errMsg = result.errorSummary ?: if (isFa) {
-                        "تولید اسلاید ناموفق بود. وضعیت کلیدهای API یا اتصال شبکه را بررسی کنید."
+                        "تولید بخش‌های PDF ناموفق بود. وضعیت کلیدهای API یا اتصال شبکه را بررسی کنید."
                     } else {
-                        "Slide generation failed. Check API keys or network connectivity."
+                        "PDF section generation failed. Check API keys or network connectivity."
                     }
-                    _failedSlideSectionIds.value = result.failedSectionIds
+                    _failedPdfSectionIds.value = result.failedSectionIds
                     _taskState.value = TaskUiState.Error(errMsg)
                     return@launch
                 }
 
-                // Persist text slides immediately so Slide Studio & Export are ready right away
-                _selectedSlideIndex.value = 0
-                updateAndPersist(_currentProject.value.copy(slides = slides, qcReport = null))
-                _failedSlideSectionIds.value = result.failedSectionIds
+                _selectedSectionIndex.value = 0
+                updateAndPersist(_currentProject.value.copy(sections = sections, qcReport = null))
+                _failedPdfSectionIds.value = result.failedSectionIds
                 onComplete()
 
                 val strategy = proj.settings.imageStrategy
-                val visualTargets = slides.filter { s ->
-                    s.layoutType != SlideLayoutType.TITLE_COVER &&
-                        s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS &&
-                        s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES &&
-                        (strategy == ImageStrategy.GENERATE_NEW ||
-                            s.imagePrompt.isNotBlank() ||
-                            s.layoutType == SlideLayoutType.DIAGRAM_FOCUS ||
-                            s.layoutType == SlideLayoutType.PROCESS_STEPS ||
-                            s.layoutType == SlideLayoutType.COMPARISON_TABLE ||
-                            !s.originalImagePath.isNullOrBlank())
-                }.take(5)
+                val visualTargets = sections.filter { s ->
+                    s.layoutType != PdfSectionLayout.TITLE_COVER &&
+                        s.layoutType != PdfSectionLayout.SUMMARY_TAKEAWAYS &&
+                        s.layoutType != PdfSectionLayout.GLOSSARY_REFERENCES &&
+                        (strategy != ImageStrategy.PRESERVE_ORIGINAL || !s.originalImagePath.isNullOrBlank())
+                }.take(6)
 
-                if (visualTargets.isEmpty()) {
+                if (visualTargets.isEmpty() || strategy == ImageStrategy.PRESERVE_ORIGINAL) {
                     if (result.failedSectionIds.isEmpty()) {
                         _taskState.value = TaskUiState.Success(
-                            if (isFa) "${slides.size} اسلاید علمی ساخته شد."
-                            else "Generated ${slides.size} academic slides."
+                            if (isFa) "${sections.size} بخش علمی برای PDF ساخته شد."
+                            else "Generated ${sections.size} academic PDF sections."
                         )
                     } else {
                         val failedNames = result.failedSectionTitles.take(2).joinToString("، ")
                         _taskState.value = TaskUiState.Error(
-                            if (isFa) "${slides.size} اسلاید ساخته شد؛ اما ${result.failedSectionIds.size} بخش ($failedNames) کامل نشد. می‌توانید مجدداً تلاش کنید."
-                            else "Generated ${slides.size} slides; ${result.failedSectionIds.size} section(s) failed ($failedNames). You can retry failed sections."
+                            if (isFa) "${sections.size} بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
+                            else "Generated ${sections.size} sections; ${result.failedSectionIds.size} failed ($failedNames)."
                         )
                     }
                     return@launch
@@ -648,55 +665,75 @@ class HiradiaViewModel(
 
                 val discipline = outline.detectedDiscipline.ifBlank { outline.mainSubject }
                 visualBatchJob = viewModelScope.launch {
+                    var webCount = 0
                     var aiVisualCount = 0
                     var schematicCount = 0
                     var lastVisualWarning: String? = null
                     try {
-                        visualTargets.forEachIndexed { cIdx, targetSlide ->
-                            val stepFrac = 0.85f + 0.14f * ((cIdx + 1).toFloat() / visualTargets.size.toFloat())
+                        visualTargets.forEachIndexed { cIdx, targetSec ->
+                            val stepFrac = 0.80f + 0.19f * ((cIdx + 1).toFloat() / visualTargets.size.toFloat())
                             _taskState.value = TaskUiState.Running(
-                                if (isFa) "تولید و آماده‌سازی گرافیک علمی اسلاید ${targetSlide.index + 1} (${cIdx + 1} از ${visualTargets.size})..."
-                                else "Synthesizing scientific visual ${cIdx + 1}/${visualTargets.size}...",
+                                if (isFa) "تامین تصویر علمی (وب / هوش مصنوعی) برای بخش ${targetSec.index + 1} (${cIdx + 1} از ${visualTargets.size})..."
+                                else "Sourcing scientific visual (Web / AI) ${cIdx + 1}/${visualTargets.size}...",
                                 stepFrac
                             )
 
-                            val latestSlide = _currentProject.value.slides.firstOrNull { it.id == targetSlide.id }
-                                ?: targetSlide
-                            var attachedPath: String? = latestSlide.imagePath
-                            var markedAi = latestSlide.isAiGeneratedImage
-                            var slideWarning: String? = null
+                            val latestSec = _currentProject.value.sections.firstOrNull { it.id == targetSec.id } ?: targetSec
+                            var attachedPath: String? = latestSec.imagePath
+                            var markedAi = latestSec.isAiGeneratedImage
+                            var srcType = latestSec.imageSourceType
+                            var attribution = latestSec.imageAttribution
+                            var secWarning: String? = null
 
-                            val shouldTryEnhance = (strategy == ImageStrategy.IMPROVE_EXISTING ||
-                                strategy == ImageStrategy.RECREATE_DIAGRAMS ||
-                                (strategy == ImageStrategy.COMBINATION && latestSlide.layoutType == SlideLayoutType.DIAGRAM_FOCUS)) &&
-                                !latestSlide.originalImagePath.isNullOrBlank()
+                            val webQuery = latestSec.webImageQuery.ifBlank {
+                                "${latestSec.title} $discipline".trim()
+                            }
 
-                            val shouldTryGenerate = (strategy == ImageStrategy.GENERATE_NEW ||
-                                strategy == ImageStrategy.COMBINATION ||
-                                strategy == ImageStrategy.RECREATE_DIAGRAMS) &&
-                                !shouldTryEnhance
+                            val preferEnhance = (strategy == ImageStrategy.IMPROVE_EXISTING ||
+                                (strategy == ImageStrategy.WEB_AND_AI_HYBRID && latestSec.layoutType == PdfSectionLayout.DIAGRAM_FOCUS)) &&
+                                !latestSec.originalImagePath.isNullOrBlank()
 
-                            if (shouldTryEnhance && !latestSlide.originalImagePath.isNullOrBlank()) {
+                            val preferWebFirst = strategy == ImageStrategy.WEB_IMAGES_ONLY ||
+                                (strategy == ImageStrategy.WEB_AND_AI_HYBRID && !preferEnhance && (cIdx % 2 == 0 || latestSec.webImageQuery.isNotBlank()))
+
+                            if (preferEnhance && !latestSec.originalImagePath.isNullOrBlank()) {
                                 runCatching {
                                     aiEngine.enhanceOrRecreateDiagram(
-                                        originalPath = latestSlide.originalImagePath,
-                                        slideTitle = latestSlide.title,
-                                        caption = latestSlide.imageCaption.ifBlank { latestSlide.title },
+                                        originalPath = latestSec.originalImagePath,
+                                        slideTitle = latestSec.title,
+                                        caption = latestSec.imageCaption.ifBlank { latestSec.title },
                                         deckLanguage = proj.settings.deckLanguage
                                     )
                                 }.onSuccess { path ->
                                     attachedPath = path
                                     markedAi = true
+                                    srcType = ImageSourceType.AI_GENERATED
                                     aiVisualCount++
                                 }.onFailure { err ->
                                     if (err is CancellationException) throw err
-                                    val cleanErr = sanitizeSensitiveMessage(err.localizedMessage, 110)
-                                    lastVisualWarning = cleanErr
-                                    appendLiveLog("بهبود تصویر اسلاید ${latestSlide.index + 1} انجام نشد ($cleanErr)؛ رسم دیاگرام شماتیک جایگزین...")
+                                    lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                    appendLiveLog("بهبود تصویر بخش ${latestSec.index + 1} ناموفق بود؛ بررسی جایگزین...")
                                 }
-                            } else if (shouldTryGenerate) {
-                                val effectivePrompt = latestSlide.imagePrompt.ifBlank {
-                                    "${latestSlide.title}: ${latestSlide.subtitle}. ${latestSlide.bullets.take(3).joinToString("; ")}"
+                            } else if (preferWebFirst && webQuery.isNotBlank()) {
+                                val webImg = runCatching {
+                                    aiEngine.fetchBestWebImageForQuery(webQuery)
+                                }.getOrNull()
+                                if (webImg != null) {
+                                    attachedPath = webImg.localPath
+                                    markedAi = false
+                                    srcType = ImageSourceType.WEB_FETCHED
+                                    attribution = webImg.attribution
+                                    webCount++
+                                    appendLiveLog("تصویر علمی وب برای بخش ${latestSec.index + 1} دریافت شد (${webImg.attribution})")
+                                }
+                            }
+
+                            // AI generation when strategy asks for AI or hybrid still lacks an image
+                            val shouldTryAiGen = attachedPath.isNullOrBlank() &&
+                                (strategy == ImageStrategy.AI_GENERATED_ONLY || strategy == ImageStrategy.WEB_AND_AI_HYBRID)
+                            if (shouldTryAiGen) {
+                                val effectivePrompt = latestSec.imagePrompt.ifBlank {
+                                    "${latestSec.title}: ${latestSec.subtitle}. ${latestSec.bullets.take(3).joinToString("; ")}"
                                 }
                                 runCatching {
                                     aiEngine.generateScientificIllustration(
@@ -707,20 +744,32 @@ class HiradiaViewModel(
                                 }.onSuccess { path ->
                                     attachedPath = path
                                     markedAi = true
+                                    srcType = ImageSourceType.AI_GENERATED
                                     aiVisualCount++
                                 }.onFailure { err ->
                                     if (err is CancellationException) throw err
-                                    val cleanErr = sanitizeSensitiveMessage(err.localizedMessage, 110)
-                                    lastVisualWarning = cleanErr
-                                    appendLiveLog("تصویرسازی ابری اسلاید ${latestSlide.index + 1} ناموفق بود ($cleanErr)؛ تولید نمودار شماتیک محلی...")
+                                    lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                    appendLiveLog("تصویرسازی هوش مصنوعی بخش ${latestSec.index + 1} ناموفق بود ($lastVisualWarning)")
                                 }
                             }
 
-                            // Deterministic high-resolution schematic fallback whenever no image was produced (except PRESERVE_ORIGINAL)
-                            if (attachedPath.isNullOrBlank() && strategy != ImageStrategy.PRESERVE_ORIGINAL) {
+                            // If AI-only or Improve failed, try Web image before schematic if hybrid
+                            if (attachedPath.isNullOrBlank() && strategy == ImageStrategy.WEB_AND_AI_HYBRID && webQuery.isNotBlank()) {
+                                val webFallback = runCatching { aiEngine.fetchBestWebImageForQuery(webQuery) }.getOrNull()
+                                if (webFallback != null) {
+                                    attachedPath = webFallback.localPath
+                                    markedAi = false
+                                    srcType = ImageSourceType.WEB_FETCHED
+                                    attribution = webFallback.attribution
+                                    webCount++
+                                }
+                            }
+
+                            // Deterministic high-resolution schematic fallback whenever no image was produced
+                            if (attachedPath.isNullOrBlank()) {
                                 val schematicPath = runCatching {
-                                    diagramRenderer.renderSlideSchematic(
-                                        slide = latestSlide,
+                                    diagramRenderer.renderSectionSchematic(
+                                        section = latestSec,
                                         style = proj.settings.presentationStyle,
                                         language = proj.settings.deckLanguage
                                     )
@@ -728,12 +777,13 @@ class HiradiaViewModel(
                                 if (!schematicPath.isNullOrBlank()) {
                                     attachedPath = schematicPath
                                     markedAi = false
+                                    srcType = ImageSourceType.SCIENTIFIC_SCHEMATIC
                                     schematicCount++
                                     if (lastVisualWarning != null) {
-                                        slideWarning = if (isFa) {
-                                            "نمودار شماتیک علمی ساخته شد (تولید ابری در این کلید در دسترس نبود: $lastVisualWarning)"
+                                        secWarning = if (isFa) {
+                                            "دیاگرام شماتیک برداری ساخته شد (تصویرسازی ابری در این کلید در دسترس نبود)."
                                         } else {
-                                            "Structured scientific schematic rendered (cloud image unavailable: $lastVisualWarning)"
+                                            "Structured scientific schematic rendered (cloud visual unavailable)."
                                         }
                                     }
                                 }
@@ -742,80 +792,80 @@ class HiradiaViewModel(
                             if (!attachedPath.isNullOrBlank()) {
                                 val current = _currentProject.value
                                 if (current.id != proj.id) return@launch
-                                val mergedSlides = current.slides.map { existing ->
-                                    if (existing.id == targetSlide.id) {
+                                val merged = current.sections.map { existing ->
+                                    if (existing.id == targetSec.id) {
                                         existing.copy(
                                             imagePath = attachedPath,
                                             imageCaption = existing.imageCaption.ifBlank { existing.title },
+                                            imageSourceType = srcType,
+                                            imageAttribution = attribution,
                                             isAiGeneratedImage = markedAi,
-                                            imageWarning = slideWarning
+                                            imageWarning = secWarning
                                         )
                                     } else existing
                                 }
-                                updateAndPersist(current.copy(slides = mergedSlides))
+                                updateAndPersist(current.copy(sections = merged))
                             }
                         }
 
                         if (_currentProject.value.id != proj.id) return@launch
-                        val totalCount = _currentProject.value.slides.size
+                        val totalCount = _currentProject.value.sections.size
                         if (result.failedSectionIds.isEmpty()) {
-                            val visualSummaryFa = when {
-                                aiVisualCount > 0 && schematicCount > 0 -> "$aiVisualCount تصویر هوش مصنوعی و $schematicCount دیاگرام شماتیک"
-                                aiVisualCount > 0 -> "$aiVisualCount تصویر علمی هوش مصنوعی"
-                                schematicCount > 0 -> "$schematicCount نمودار شماتیک علمی"
-                                else -> ""
-                            }
-                            val visualSummaryEn = when {
-                                aiVisualCount > 0 && schematicCount > 0 -> "$aiVisualCount AI visuals + $schematicCount schematics"
-                                aiVisualCount > 0 -> "$aiVisualCount AI visuals"
-                                schematicCount > 0 -> "$schematicCount scientific schematics"
-                                else -> ""
-                            }
+                            val partsFa = buildList {
+                                if (webCount > 0) add("$webCount تصویر وب")
+                                if (aiVisualCount > 0) add("$aiVisualCount تصویر AI")
+                                if (schematicCount > 0) add("$schematicCount دیاگرام علمی")
+                            }.joinToString(" + ")
+                            val partsEn = buildList {
+                                if (webCount > 0) add("$webCount web")
+                                if (aiVisualCount > 0) add("$aiVisualCount AI")
+                                if (schematicCount > 0) add("$schematicCount schematic")
+                            }.joinToString(" + ")
                             _taskState.value = TaskUiState.Success(
                                 if (isFa) {
-                                    "$totalCount اسلاید علمی ساخته شد" + if (visualSummaryFa.isNotBlank()) " ($visualSummaryFa)." else "."
+                                    "$totalCount بخش PDF ساخته شد" + if (partsFa.isNotBlank()) " ($partsFa)." else "."
                                 } else {
-                                    "Generated $totalCount academic slides" + if (visualSummaryEn.isNotBlank()) " ($visualSummaryEn)." else "."
+                                    "Built $totalCount PDF sections" + if (partsEn.isNotBlank()) " ($partsEn visuals)." else "."
                                 }
                             )
                         } else {
                             val failedNames = result.failedSectionTitles.take(2).joinToString("، ")
                             _taskState.value = TaskUiState.Error(
-                                if (isFa) "$totalCount اسلاید ساخته شد؛ اما ${result.failedSectionIds.size} بخش ($failedNames) کامل نشد. می‌توانید مجدداً تلاش کنید."
-                                else "Generated $totalCount slides; ${result.failedSectionIds.size} section(s) failed ($failedNames). You can retry failed sections."
+                                if (isFa) "$totalCount بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
+                                else "Built $totalCount sections; ${result.failedSectionIds.size} failed ($failedNames)."
                             )
                         }
                     } catch (e: CancellationException) {
                         apiKeyPool.releaseAllInFlight()
                         throw e
                     } catch (e: Exception) {
-                        Log.e(TAG, "Background visual synthesis failed", e)
+                        Log.e(TAG, "Background PDF visual synthesis failed", e)
                     }
                 }
             } catch (e: TimeoutCancellationException) {
-                Log.e(TAG, "Deck generation timed out", e)
+                Log.e(TAG, "PDF generation timed out", e)
                 _taskState.value = TaskUiState.Error(
-                    if (isFa) "مهلت پاسخگویی ساخت اسلاید به پایان رسید. دوباره تلاش کنید."
-                    else "Slide generation timed out. Please try again."
+                    if (isFa) "مهلت پاسخگویی ساخت بخش‌های PDF به پایان رسید. دوباره تلاش کنید."
+                    else "PDF section generation timed out. Please try again."
                 )
             } catch (e: CancellationException) {
                 apiKeyPool.releaseAllInFlight()
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Slide generation failed", e)
+                Log.e(TAG, "PDF section generation failed", e)
                 _taskState.value = TaskUiState.Error(
                     sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
-                        if (isFa) "خطا در بازنویسی و ساخت اسلایدها." else "Slide generation failed."
+                        if (isFa) "خطا در بازنویسی و ساخت بخش‌های PDF." else "PDF generation failed."
                     }
                 )
             }
         }
     }
 
-    fun retryFailedSlideSections(onComplete: () -> Unit = {}) {
-        val failedIds = _failedSlideSectionIds.value.toSet()
+    fun retryFailedPdfSections(onComplete: () -> Unit = {}) {
+        val failedIds = _failedPdfSectionIds.value.toSet()
         if (failedIds.isEmpty()) {
-            generateSlidesAndIllustrations(forceRefresh = true, onComplete = onComplete)
+            generatePdfSectionsAndVisuals(forceRefresh = true, onComplete = onComplete)
             return
         }
         val isFa = uiLanguage.value == UiLanguage.FA
@@ -831,7 +881,7 @@ class HiradiaViewModel(
                 0.2f
             )
             try {
-                val retryRes = aiEngine.generateSlidesFromOutline(
+                val retryRes = aiEngine.generatePdfSectionsFromOutline(
                     outline = outline,
                     settings = proj.settings,
                     docs = proj.documents,
@@ -847,31 +897,38 @@ class HiradiaViewModel(
                     }
                 )
                 if (_currentProject.value.id != proj.id) return@launch
-                if (retryRes.slides.isNotEmpty()) {
+                if (retryRes.sections.isNotEmpty()) {
                     val recoveredWithSchematics = if (proj.settings.imageStrategy != ImageStrategy.PRESERVE_ORIGINAL) {
-                        retryRes.slides.map { s ->
+                        retryRes.sections.map { s ->
                             if (s.imagePath.isNullOrBlank() &&
-                                s.layoutType != SlideLayoutType.TITLE_COVER &&
-                                s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS &&
-                                s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES
+                                s.layoutType != PdfSectionLayout.TITLE_COVER &&
+                                s.layoutType != PdfSectionLayout.SUMMARY_TAKEAWAYS &&
+                                s.layoutType != PdfSectionLayout.GLOSSARY_REFERENCES
                             ) {
                                 val sch = runCatching {
-                                    diagramRenderer.renderSlideSchematic(s, proj.settings.presentationStyle, proj.settings.deckLanguage)
+                                    diagramRenderer.renderSectionSchematic(s, proj.settings.presentationStyle, proj.settings.deckLanguage)
                                 }.getOrNull()
-                                if (!sch.isNullOrBlank()) s.copy(imagePath = sch, imageCaption = s.imageCaption.ifBlank { s.title }) else s
+                                if (!sch.isNullOrBlank()) {
+                                    s.copy(
+                                        imagePath = sch,
+                                        imageCaption = s.imageCaption.ifBlank { s.title },
+                                        imageSourceType = ImageSourceType.SCIENTIFIC_SCHEMATIC
+                                    )
+                                } else s
                             } else s
                         }
-                    } else retryRes.slides
+                    } else retryRes.sections
+
                     val latestProj = _currentProject.value
-                    pushUndoSnapshot(latestProj.slides)
-                    val combined = (latestProj.slides + recoveredWithSchematics).mapIndexed { i, s -> s.copy(index = i) }
-                    updateAndPersist(latestProj.copy(slides = combined, qcReport = null))
+                    pushUndoSnapshot(latestProj.sections)
+                    val combined = (latestProj.sections + recoveredWithSchematics).mapIndexed { i, s -> s.copy(index = i) }
+                    updateAndPersist(latestProj.copy(sections = combined, qcReport = null))
                 }
-                _failedSlideSectionIds.value = retryRes.failedSectionIds
+                _failedPdfSectionIds.value = retryRes.failedSectionIds
                 if (retryRes.failedSectionIds.isEmpty()) {
                     _taskState.value = TaskUiState.Success(
-                        if (isFa) "بخش‌های ناموفق با موفقیت بازسازی و اضافه شدند."
-                        else "Failed sections recovered and added to Slide Studio."
+                        if (isFa) "بخش‌های ناموفق با موفقیت بازسازی و به کارگاه PDF اضافه شدند."
+                        else "Failed sections recovered and added to PDF Studio."
                     )
                     onComplete()
                 } else {
@@ -892,167 +949,235 @@ class HiradiaViewModel(
         }
     }
 
-    fun selectSlide(index: Int) {
-        val count = _currentProject.value.slides.size
+    fun selectSection(index: Int) {
+        val count = _currentProject.value.sections.size
         if (count > 0) {
-            _selectedSlideIndex.value = index.coerceIn(0, count - 1)
+            _selectedSectionIndex.value = index.coerceIn(0, count - 1)
         }
     }
 
-    fun updateSlide(updated: SlideItem, recordUndo: Boolean = true) {
+    fun updateSection(updated: PdfSectionItem, recordUndo: Boolean = true) {
         val proj = _currentProject.value
-        if (recordUndo) pushUndoSnapshot(proj.slides, coalesceSlideId = updated.id)
-        val nextSlides = proj.slides.map { if (it.id == updated.id) updated else it }
-        updateAndPersist(proj.copy(slides = nextSlides))
+        if (recordUndo) pushUndoSnapshot(proj.sections, coalesceSectionId = updated.id)
+        val nextSections = proj.sections.map { if (it.id == updated.id) updated else it }
+        updateAndPersist(proj.copy(sections = nextSections))
     }
 
-    fun addBlankSlide() {
+    fun addBlankSection() {
         val proj = _currentProject.value
-        pushUndoSnapshot(proj.slides)
-        val newIdx = proj.slides.size
-        val blank = SlideItem(
+        pushUndoSnapshot(proj.sections)
+        val newIdx = proj.sections.size
+        val blank = PdfSectionItem(
             index = newIdx,
-            layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
-            title = if (uiLanguage.value == UiLanguage.FA) "اسلاید علمی جدید" else "New Scientific Slide",
-            bullets = listOf(if (uiLanguage.value == UiLanguage.FA) "نکته علمی اول" else "First key scientific point")
+            layoutType = PdfSectionLayout.CONCEPT_EXPLANATION,
+            title = if (uiLanguage.value == UiLanguage.FA) "بخش علمی جدید" else "New Scientific Section",
+            bullets = listOf(if (uiLanguage.value == UiLanguage.FA) "نکته علمی کلیدی اول" else "First key scientific point")
         )
-        updateAndPersist(proj.copy(slides = proj.slides + blank))
-        _selectedSlideIndex.value = newIdx
+        updateAndPersist(proj.copy(sections = proj.sections + blank))
+        _selectedSectionIndex.value = newIdx
     }
 
-    fun deleteSlide(index: Int) {
+    fun deleteSection(index: Int) {
         val proj = _currentProject.value
-        if (index !in proj.slides.indices) return
-        pushUndoSnapshot(proj.slides)
-        val next = proj.slides.filterIndexed { i, _ -> i != index }
+        if (index !in proj.sections.indices) return
+        pushUndoSnapshot(proj.sections)
+        val next = proj.sections.filterIndexed { i, _ -> i != index }
             .mapIndexed { i, s -> s.copy(index = i) }
-        updateAndPersist(proj.copy(slides = next))
-        _selectedSlideIndex.value = (_selectedSlideIndex.value).coerceAtMost((next.size - 1).coerceAtLeast(0))
+        updateAndPersist(proj.copy(sections = next))
+        _selectedSectionIndex.value = (_selectedSectionIndex.value).coerceAtMost((next.size - 1).coerceAtLeast(0))
     }
 
-    fun moveSlide(index: Int, delta: Int) {
+    fun moveSection(index: Int, delta: Int) {
         val proj = _currentProject.value
         val target = index + delta
-        if (index !in proj.slides.indices || target !in proj.slides.indices) return
-        pushUndoSnapshot(proj.slides)
-        val list = proj.slides.toMutableList()
+        if (index !in proj.sections.indices || target !in proj.sections.indices) return
+        pushUndoSnapshot(proj.sections)
+        val list = proj.sections.toMutableList()
         val item = list.removeAt(index)
         list.add(target, item)
         val reindexed = list.mapIndexed { i, s -> s.copy(index = i) }
-        updateAndPersist(proj.copy(slides = reindexed))
-        _selectedSlideIndex.value = target
+        updateAndPersist(proj.copy(sections = reindexed))
+        _selectedSectionIndex.value = target
     }
 
-    fun undoSlides() {
+    fun undoSections() {
         if (undoStack.isEmpty()) return
         val proj = _currentProject.value
-        redoStack.addLast(proj.slides)
+        redoStack.addLast(proj.sections)
         val prev = undoStack.removeLast()
-        lastUndoSlideId = null
+        lastUndoSectionId = null
         refreshUndoFlags()
-        updateAndPersist(proj.copy(slides = prev))
-        _selectedSlideIndex.value = _selectedSlideIndex.value.coerceIn(0, (prev.size - 1).coerceAtLeast(0))
+        updateAndPersist(proj.copy(sections = prev))
+        _selectedSectionIndex.value = _selectedSectionIndex.value.coerceIn(0, (prev.size - 1).coerceAtLeast(0))
     }
 
-    fun redoSlides() {
+    fun redoSections() {
         if (redoStack.isEmpty()) return
         val proj = _currentProject.value
-        undoStack.addLast(proj.slides)
+        undoStack.addLast(proj.sections)
         val next = redoStack.removeLast()
-        lastUndoSlideId = null
+        lastUndoSectionId = null
         refreshUndoFlags()
-        updateAndPersist(proj.copy(slides = next))
-        _selectedSlideIndex.value = _selectedSlideIndex.value.coerceIn(0, (next.size - 1).coerceAtLeast(0))
+        updateAndPersist(proj.copy(sections = next))
+        _selectedSectionIndex.value = _selectedSectionIndex.value.coerceIn(0, (next.size - 1).coerceAtLeast(0))
     }
 
-    fun regenerateSlide(index: Int, instruction: String) {
+    fun regenerateSection(index: Int, instruction: String) {
         val isFa = uiLanguage.value == UiLanguage.FA
         val proj = _currentProject.value
-        val target = proj.slides.getOrNull(index) ?: return
+        val target = proj.sections.getOrNull(index) ?: return
         activeJob?.cancel()
         visualBatchJob?.cancel()
         visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال بازتولید اسلاید ${index + 1}..." else "Regenerating slide ${index + 1}...",
+                if (isFa) "در حال بازتولید بخش ${index + 1}..." else "Regenerating section ${index + 1}...",
                 0.5f
             )
             try {
-                val regenerated = aiEngine.regenerateSingleSlide(target, proj.outline, proj.settings, instruction)
+                val regenerated = aiEngine.regenerateSinglePdfSection(target, proj.outline, proj.settings, instruction)
                 val latestProj = _currentProject.value
                 if (latestProj.id != proj.id) return@launch
-                pushUndoSnapshot(latestProj.slides)
-                val targetPos = latestProj.slides.indexOfFirst { it.id == target.id }
-                    .takeIf { it >= 0 } ?: index.coerceIn(0, latestProj.slides.lastIndex)
-                val next = latestProj.slides.toMutableList().apply {
+                pushUndoSnapshot(latestProj.sections)
+                val targetPos = latestProj.sections.indexOfFirst { it.id == target.id }
+                    .takeIf { it >= 0 } ?: index.coerceIn(0, latestProj.sections.lastIndex)
+                val next = latestProj.sections.toMutableList().apply {
                     if (targetPos in indices) {
-                        val currentSlide = this[targetPos]
+                        val currentSec = this[targetPos]
                         set(
                             targetPos,
                             regenerated.copy(
-                                imagePath = currentSlide.imagePath ?: regenerated.imagePath,
-                                originalImagePath = currentSlide.originalImagePath ?: regenerated.originalImagePath,
-                                isAiGeneratedImage = currentSlide.isAiGeneratedImage
+                                imagePath = currentSec.imagePath ?: regenerated.imagePath,
+                                originalImagePath = currentSec.originalImagePath ?: regenerated.originalImagePath,
+                                imageSourceType = currentSec.imageSourceType,
+                                imageAttribution = currentSec.imageAttribution,
+                                isAiGeneratedImage = currentSec.isAiGeneratedImage
                             )
                         )
                     }
                 }
-                updateAndPersist(latestProj.copy(slides = next))
+                updateAndPersist(latestProj.copy(sections = next))
                 _taskState.value = TaskUiState.Success(
-                    if (isFa) "اسلاید ${index + 1} با موفقیت به‌روزرسانی شد." else "Slide ${index + 1} updated."
+                    if (isFa) "بخش ${index + 1} با موفقیت بازنویسی و به‌روزرسانی شد." else "Section ${index + 1} updated."
                 )
             } catch (e: TimeoutCancellationException) {
                 _taskState.value = TaskUiState.Error(
-                    if (isFa) "مهلت پاسخگویی بازتولید اسلاید به پایان رسید." else "Slide regeneration timed out."
+                    if (isFa) "مهلت پاسخگویی بازتولید بخش به پایان رسید." else "Section regeneration timed out."
                 )
             } catch (e: CancellationException) {
                 apiKeyPool.releaseAllInFlight()
                 throw e
             } catch (e: Exception) {
-                Log.e(TAG, "Single slide regeneration failed", e)
+                Log.e(TAG, "Single section regeneration failed", e)
                 _taskState.value = TaskUiState.Error(
                     sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
-                        if (isFa) "بازتولید اسلاید ناموفق بود." else "Failed to regenerate slide."
+                        if (isFa) "بازتولید بخش ناموفق بود." else "Failed to regenerate section."
                     }
                 )
             }
         }
     }
 
-    fun generateIllustrationForSlide(index: Int, customPrompt: String) {
+    fun searchWebImagesForSection(query: String) {
+        val clean = query.trim()
+        if (clean.isBlank()) return
+        webSearchJob?.cancel()
+        webSearchJob = viewModelScope.launch {
+            _isSearchingWebImages.value = true
+            try {
+                _webImageResults.value = aiEngine.searchWebImagesForSection(clean, limit = 8)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Web image search error", e)
+                _webImageResults.value = emptyList()
+            } finally {
+                _isSearchingWebImages.value = false
+            }
+        }
+    }
+
+    fun applyWebImageCandidateToSection(index: Int, candidate: WebImageCandidate) {
         val isFa = uiLanguage.value == UiLanguage.FA
         val proj = _currentProject.value
-        val slide = proj.slides.getOrNull(index) ?: return
+        val sec = proj.sections.getOrNull(index) ?: return
+        activeJob?.cancel()
+        activeJob = viewModelScope.launch {
+            _taskState.value = TaskUiState.Running(
+                if (isFa) "در حال دریافت تصویر علمی از وب..." else "Downloading scientific web photo...",
+                0.45f
+            )
+            try {
+                val downloaded = aiEngine.downloadWebImageCandidate(candidate)
+                    ?: error(if (isFa) "دانلود تصویر از وب ناموفق بود." else "Failed to download web image.")
+                val latestProj = _currentProject.value
+                if (latestProj.id != proj.id) return@launch
+                pushUndoSnapshot(latestProj.sections)
+                val next = latestProj.sections.mapIndexed { idxPos, existing ->
+                    if (existing.id == sec.id || (latestProj.sections.none { it.id == sec.id } && idxPos == index)) {
+                        existing.copy(
+                            imagePath = downloaded.localPath,
+                            imageCaption = existing.imageCaption.ifBlank { downloaded.title },
+                            imageSourceType = ImageSourceType.WEB_FETCHED,
+                            imageAttribution = downloaded.attribution,
+                            isAiGeneratedImage = false,
+                            imageWarning = null
+                        )
+                    } else existing
+                }
+                updateAndPersist(latestProj.copy(sections = next))
+                appendLiveLog("تصویر علمی وب برای بخش ${index + 1} ثبت شد (${downloaded.attribution})")
+                _taskState.value = TaskUiState.Success(
+                    if (isFa) "تصویر علمی وب روی بخش ${index + 1} قرار گرفت." else "Web image attached to section ${index + 1}."
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _taskState.value = TaskUiState.Error(
+                    sanitizeSensitiveMessage(e.localizedMessage, 160).ifBlank {
+                        if (isFa) "دریافت تصویر وب ناموفق بود." else "Web image download failed."
+                    }
+                )
+            }
+        }
+    }
+
+    fun generateIllustrationForSection(index: Int, customPrompt: String) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val proj = _currentProject.value
+        val sec = proj.sections.getOrNull(index) ?: return
         activeJob?.cancel()
         visualBatchJob?.cancel()
         visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال تولید تصویرسازی علمی (۳۰ تا ۶۰ ثانیه)..." else "Synthesizing scientific illustration (30-60s)...",
+                if (isFa) "در حال تولید تصویرسازی علمی با AI (۳۰ تا ۶۰ ثانیه)..." else "Synthesizing AI scientific illustration (30-60s)...",
                 0.5f
             )
             try {
-                val promptToUse = customPrompt.ifBlank { slide.imagePrompt.ifBlank { "${slide.title}: ${slide.bodyParagraph.take(180)}" } }
+                val promptToUse = customPrompt.ifBlank { sec.imagePrompt.ifBlank { "${sec.title}: ${sec.bodyParagraph.take(180)}" } }
                 val discipline = proj.outline?.detectedDiscipline.orEmpty().ifBlank { "Biological & Academic Sciences" }
                 val path = aiEngine.generateScientificIllustration(promptToUse, discipline, proj.settings.deckLanguage)
                 val latestProj = _currentProject.value
                 if (latestProj.id != proj.id) return@launch
-                pushUndoSnapshot(latestProj.slides)
-                val next = latestProj.slides.mapIndexed { idxPos, existing ->
-                    if (existing.id == slide.id || (latestProj.slides.none { it.id == slide.id } && idxPos == index)) {
+                pushUndoSnapshot(latestProj.sections)
+                val next = latestProj.sections.mapIndexed { idxPos, existing ->
+                    if (existing.id == sec.id || (latestProj.sections.none { it.id == sec.id } && idxPos == index)) {
                         existing.copy(
                             imagePath = path,
                             imagePrompt = promptToUse,
                             imageCaption = existing.imageCaption.ifBlank { existing.title },
+                            imageSourceType = ImageSourceType.AI_GENERATED,
+                            imageAttribution = "",
                             isAiGeneratedImage = true,
                             imageWarning = null
                         )
                     } else existing
                 }
-                updateAndPersist(latestProj.copy(slides = next))
-                appendLiveLog("تصویر علمی اسلاید ${index + 1} تولید شد.")
+                updateAndPersist(latestProj.copy(sections = next))
+                appendLiveLog("تصویر علمی هوش مصنوعی برای بخش ${index + 1} ساخته شد.")
                 _taskState.value = TaskUiState.Success(
-                    if (isFa) "تصویرسازی علمی با موفقیت تولید شد." else "Scientific illustration generated."
+                    if (isFa) "تصویرسازی علمی AI با موفقیت ساخته شد." else "AI scientific illustration generated."
                 )
             } catch (e: TimeoutCancellationException) {
                 _taskState.value = TaskUiState.Error(
@@ -1066,7 +1191,7 @@ class HiradiaViewModel(
                 val errMsg = sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
                     if (isFa) "تولید تصویر ناموفق بود." else "Image generation failed."
                 }
-                appendLiveLog("خطای تولید تصویر اسلاید ${index + 1}: $errMsg")
+                appendLiveLog("خطای تولید تصویر بخش ${index + 1}: $errMsg")
                 _taskState.value = TaskUiState.Error(errMsg)
             }
         }
@@ -1075,11 +1200,11 @@ class HiradiaViewModel(
     fun enhanceOriginalDiagram(index: Int) {
         val isFa = uiLanguage.value == UiLanguage.FA
         val proj = _currentProject.value
-        val slide = proj.slides.getOrNull(index) ?: return
-        val orig = slide.originalImagePath ?: slide.imagePath
+        val sec = proj.sections.getOrNull(index) ?: return
+        val orig = sec.originalImagePath ?: sec.imagePath
         if (orig.isNullOrBlank()) {
             _taskState.value = TaskUiState.Error(
-                if (isFa) "تصویر اصلی به این اسلاید متصل نیست." else "No original diagram attached to this slide."
+                if (isFa) "تصویر اصلی به این بخش متصل نیست." else "No original diagram attached to this section."
             )
             return
         }
@@ -1092,25 +1217,27 @@ class HiradiaViewModel(
                 0.5f
             )
             try {
-                val path = aiEngine.enhanceOrRecreateDiagram(orig, slide.title, slide.imageCaption, proj.settings.deckLanguage)
+                val path = aiEngine.enhanceOrRecreateDiagram(orig, sec.title, sec.imageCaption, proj.settings.deckLanguage)
                 val latestProj = _currentProject.value
                 if (latestProj.id != proj.id) return@launch
-                pushUndoSnapshot(latestProj.slides)
-                val next = latestProj.slides.mapIndexed { idxPos, existing ->
-                    if (existing.id == slide.id || (latestProj.slides.none { it.id == slide.id } && idxPos == index)) {
+                pushUndoSnapshot(latestProj.sections)
+                val next = latestProj.sections.mapIndexed { idxPos, existing ->
+                    if (existing.id == sec.id || (latestProj.sections.none { it.id == sec.id } && idxPos == index)) {
                         existing.copy(
                             originalImagePath = orig,
                             imagePath = path,
+                            imageSourceType = ImageSourceType.AI_GENERATED,
+                            imageAttribution = "",
                             isAiGeneratedImage = true,
                             imageWarning = null
                         )
                     } else existing
                 }
-                updateAndPersist(latestProj.copy(slides = next))
-                appendLiveLog("دیاگرام اسلاید ${index + 1} بازسازی شد.")
+                updateAndPersist(latestProj.copy(sections = next))
+                appendLiveLog("دیاگرام بخش ${index + 1} بازسازی شد.")
                 _taskState.value = TaskUiState.Success(
-                    if (isFa) "دیاگرام بازسازی شد؛ از گزینه مقایسه برای بررسی قبل و بعد استفاده کنید."
-                    else "Diagram reconstructed. Use Compare to inspect Original vs Improved."
+                    if (isFa) "دیاگرام بازسازی شد؛ از مقایسه قبل و بعد برای بررسی استفاده کنید."
+                    else "Diagram reconstructed. Use Compare to inspect Original vs Processed."
                 )
             } catch (e: TimeoutCancellationException) {
                 _taskState.value = TaskUiState.Error(
@@ -1130,21 +1257,26 @@ class HiradiaViewModel(
         }
     }
 
-    fun useOriginalImageForSlide(index: Int) {
+    fun useOriginalImageForSection(index: Int) {
         val proj = _currentProject.value
-        val slide = proj.slides.getOrNull(index) ?: return
-        val orig = slide.originalImagePath ?: return
-        pushUndoSnapshot(proj.slides)
-        val updated = slide.copy(imagePath = orig, isAiGeneratedImage = false)
-        updateAndPersist(proj.copy(slides = proj.slides.toMutableList().apply { set(index, updated) }))
+        val sec = proj.sections.getOrNull(index) ?: return
+        val orig = sec.originalImagePath ?: return
+        pushUndoSnapshot(proj.sections)
+        val updated = sec.copy(
+            imagePath = orig,
+            imageSourceType = ImageSourceType.SOURCE_DOC,
+            imageAttribution = "",
+            isAiGeneratedImage = false
+        )
+        updateAndPersist(proj.copy(sections = proj.sections.toMutableList().apply { set(index, updated) }))
     }
 
     fun runQualityControl() {
         val isFa = uiLanguage.value == UiLanguage.FA
         val proj = _currentProject.value
-        if (proj.slides.isEmpty()) {
+        if (proj.sections.isEmpty()) {
             _taskState.value = TaskUiState.Error(
-                if (isFa) "ابتدا اسلایدها را تولید کنید." else "Generate slides before running Quality Control."
+                if (isFa) "ابتدا بخش‌های PDF را بسازید." else "Generate PDF sections before running Quality Control."
             )
             return
         }
@@ -1157,7 +1289,7 @@ class HiradiaViewModel(
                 0.5f
             )
             try {
-                val report: QualityControlReport = aiEngine.runQualityControl(proj.slides, proj.outline, proj.documents)
+                val report: QualityControlReport = aiEngine.runQualityControl(proj.sections, proj.outline, proj.documents)
                 val latestProj = _currentProject.value
                 if (latestProj.id != proj.id) return@launch
                 updateAndPersist(latestProj.copy(qcReport = report))
@@ -1182,11 +1314,11 @@ class HiradiaViewModel(
         }
     }
 
-    fun exportPptx(onExported: (ExportRecord) -> Unit = {}) {
+    fun exportPdf(mode: PdfDocumentLayoutMode, onExported: (ExportRecord) -> Unit = {}) {
         val isFa = uiLanguage.value == UiLanguage.FA
         val proj = _currentProject.value
-        if (proj.slides.isEmpty()) {
-            _taskState.value = TaskUiState.Error(if (isFa) "اسلایدی برای خروجی وجود ندارد." else "No slides to export.")
+        if (proj.sections.isEmpty()) {
+            _taskState.value = TaskUiState.Error(if (isFa) "بخشی برای خروجی PDF وجود ندارد." else "No PDF sections to export.")
             return
         }
         activeJob?.cancel()
@@ -1194,70 +1326,38 @@ class HiradiaViewModel(
         visualBatchJob = null
         activeJob = viewModelScope.launch {
             _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال ساخت فایل پاورپوینت قابل ویرایش (16:9 PPTX)..." else "Building editable 16:9 PPTX presentation...",
-                0.6f
+                if (isFa) "در حال رندر و فشرده‌سازی خودکار ${mode.titleFa}..." else "Rendering & auto-compressing ${mode.titleEn}...",
+                0.65f
             )
             try {
-                val file = pptxExporter.export(proj)
-                val record = ExportRecord(
-                    id = UUID.randomUUID().toString(),
-                    projectId = proj.id,
-                    projectTitle = proj.title,
-                    formatLabel = "PPTX",
-                    mimeType = "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-                    filePath = file.absolutePath,
-                    fileName = file.name,
-                    fileSizeBytes = file.length()
-                )
-                repository.saveExportRecord(record)
-                _taskState.value = TaskUiState.Success(if (isFa) "فایل ${file.name} ساخته شد." else "Exported ${file.name}")
-                onExported(record)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                Log.e(TAG, "PPTX export failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "PPTX export failed.")
-            }
-        }
-    }
-
-    fun exportPdf(studyNotesMode: Boolean, onExported: (ExportRecord) -> Unit = {}) {
-        val isFa = uiLanguage.value == UiLanguage.FA
-        val proj = _currentProject.value
-        if (proj.slides.isEmpty()) {
-            _taskState.value = TaskUiState.Error(if (isFa) "اسلایدی برای خروجی وجود ندارد." else "No slides to export.")
-            return
-        }
-        activeJob?.cancel()
-        visualBatchJob?.cancel()
-        visualBatchJob = null
-        activeJob = viewModelScope.launch {
-            _taskState.value = TaskUiState.Running(
-                if (isFa) {
-                    if (studyNotesMode) "در حال رندر PDF جزوه مطالعاتی..." else "در حال رندر PDF اسلایدها..."
-                } else {
-                    if (studyNotesMode) "Rendering Study Notes PDF..." else "Rendering Presentation PDF..."
-                },
-                0.6f
-            )
-            try {
-                val file: File = if (studyNotesMode) {
-                    pdfExporter.exportStudyNotesPdf(proj)
-                } else {
-                    pdfExporter.exportPresentationPdf(proj)
+                val res = pdfExporter.exportByLayoutMode(proj, mode)
+                val shortBadge = when (mode) {
+                    PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> if (isFa) "PDF • جزوه" else "PDF • Handbook"
+                    PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> if (isFa) "PDF • خلاصه" else "PDF • Compact"
+                    PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> if (isFa) "PDF • مصور" else "PDF • Illustrated"
                 }
                 val record = ExportRecord(
                     id = UUID.randomUUID().toString(),
                     projectId = proj.id,
                     projectTitle = proj.title,
-                    formatLabel = if (studyNotesMode) "PDF (Notes)" else "PDF (Slides)",
+                    formatLabel = shortBadge,
                     mimeType = "application/pdf",
-                    filePath = file.absolutePath,
-                    fileName = file.name,
-                    fileSizeBytes = file.length()
+                    filePath = res.file.absolutePath,
+                    fileName = res.file.name,
+                    fileSizeBytes = res.compressedSizeBytes,
+                    originalSizeBytes = res.originalSizeBytes,
+                    compressionSavedPercent = res.savedPercent
                 )
                 repository.saveExportRecord(record)
-                _taskState.value = TaskUiState.Success(if (isFa) "فایل ${file.name} ساخته شد." else "Exported ${file.name}")
+                val sizeStr = documentProcessor.formatSize(res.compressedSizeBytes)
+                val savingsPart = if (res.savedPercent > 0) {
+                    if (isFa) " • فشرده‌سازی خودکار: ${res.savedPercent}% کاهش حجم" else " • Auto-compressed -${res.savedPercent}%"
+                } else {
+                    if (isFa) " • بهینه‌شده ($sizeStr)" else " • Optimized ($sizeStr)"
+                }
+                _taskState.value = TaskUiState.Success(
+                    if (isFa) "فایل ${res.file.name} ساخته شد$savingsPart" else "Exported ${res.file.name}$savingsPart"
+                )
                 onExported(record)
             } catch (e: CancellationException) {
                 throw e
@@ -1272,10 +1372,10 @@ class HiradiaViewModel(
         viewModelScope.launch { repository.deleteExportRecord(id) }
     }
 
-    private fun pushUndoSnapshot(snapshot: List<SlideItem>, coalesceSlideId: String? = null) {
+    private fun pushUndoSnapshot(snapshot: List<PdfSectionItem>, coalesceSectionId: String? = null) {
         val now = System.currentTimeMillis()
-        if (coalesceSlideId != null &&
-            coalesceSlideId == lastUndoSlideId &&
+        if (coalesceSectionId != null &&
+            coalesceSectionId == lastUndoSectionId &&
             (now - lastUndoTimestampMs) < 1_200L &&
             undoStack.isNotEmpty()
         ) {
@@ -1286,7 +1386,7 @@ class HiradiaViewModel(
         }
         if (undoStack.size >= 20) undoStack.removeFirst()
         undoStack.addLast(snapshot)
-        lastUndoSlideId = coalesceSlideId
+        lastUndoSectionId = coalesceSectionId
         lastUndoTimestampMs = now
         redoStack.clear()
         refreshUndoFlags()

@@ -1,6 +1,11 @@
 package com.example.ui.components
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -13,6 +18,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -24,6 +30,7 @@ import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -38,6 +45,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
@@ -59,33 +67,56 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.localization.LocalAppStrings
 import com.example.model.DeckLanguage
+import com.example.model.ImageSourceType
+import com.example.model.PdfSectionItem
+import com.example.model.PdfSectionLayout
 import com.example.model.PresentationStyle
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
 import com.example.ui.state.TaskUiState
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
+import kotlinx.coroutines.delay
 import java.io.File
 
 @Composable
 fun TaskStatusBanner(
     taskState: TaskUiState,
+    suppressRunningBanner: Boolean = false,
     onCancel: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    AnimatedVisibility(visible = taskState !is TaskUiState.Idle, modifier = modifier) {
+
+    // Automatically dismiss non-error success popups so they never linger or overlap content
+    LaunchedEffect(taskState) {
+        if (taskState is TaskUiState.Success) {
+            delay(3_600L)
+            onDismiss()
+        }
+    }
+
+    val isVisible = when (taskState) {
+        is TaskUiState.Idle -> false
+        is TaskUiState.Running -> !suppressRunningBanner
+        is TaskUiState.Success, is TaskUiState.Error -> true
+    }
+
+    AnimatedVisibility(
+        visible = isVisible,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+        modifier = modifier.animateContentSize()
+    ) {
         when (taskState) {
             is TaskUiState.Running -> {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
-                    shape = RoundedCornerShape(18.dp),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
-                    Column(modifier = Modifier.padding(14.dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -95,26 +126,29 @@ fun TaskStatusBanner(
                                 Icon(
                                     imageVector = Icons.Rounded.AutoAwesome,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = taskState.message,
                                     style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                             TextButton(
                                 onClick = onCancel,
                                 colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
-                                modifier = Modifier.testTag("cancel_task_button")
+                                modifier = Modifier.heightIn(min = 48.dp).testTag("cancel_task_button")
                             ) {
                                 Icon(Icons.Rounded.Cancel, contentDescription = strings.cancelOperation, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(strings.cancelOperation)
                             }
                         }
-                        Spacer(modifier = Modifier.height(8.dp))
+                        Spacer(modifier = Modifier.height(6.dp))
                         if (taskState.progress != null) {
                             LinearProgressIndicator(
                                 progress = { taskState.progress.coerceIn(0f, 1f) },
@@ -128,23 +162,26 @@ fun TaskStatusBanner(
             }
             is TaskUiState.Success -> {
                 Surface(
-                    color = ScientificSuccess.copy(alpha = 0.12f),
-                    shape = RoundedCornerShape(16.dp),
+                    color = ScientificSuccess.copy(alpha = 0.13f),
+                    shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, ScientificSuccess.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                     ) {
                         Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = ScientificSuccess)
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = taskState.message,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                             Icon(Icons.Rounded.Close, contentDescription = strings.closeLabel)
                         }
                     }
@@ -153,13 +190,13 @@ fun TaskStatusBanner(
             is TaskUiState.Error -> {
                 Surface(
                     color = MaterialTheme.colorScheme.errorContainer,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(14.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                        modifier = Modifier.padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp)
                     ) {
                         Icon(
                             Icons.Rounded.ErrorOutline,
@@ -169,11 +206,13 @@ fun TaskStatusBanner(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = taskState.message,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onErrorContainer,
+                            maxLines = 3,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f)
                         )
-                        IconButton(onClick = onDismiss) {
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                             Icon(
                                 Icons.Rounded.Close,
                                 contentDescription = strings.closeLabel,
@@ -189,293 +228,353 @@ fun TaskStatusBanner(
 }
 
 @Composable
-fun SlideCanvasPreview(
-    slide: SlideItem,
-    slideNumber: Int,
-    totalSlides: Int,
+fun PdfSectionCanvasPreview(
+    section: PdfSectionItem,
+    sectionNumber: Int,
+    totalSections: Int,
     presentationStyle: PresentationStyle,
     deckLanguage: DeckLanguage,
     includePageNumbers: Boolean,
     modifier: Modifier = Modifier
 ) {
-    val isCover = slide.layoutType == SlideLayoutType.TITLE_COVER
+    val isCover = section.layoutType == PdfSectionLayout.TITLE_COVER
     val bg = parseHexColor(if (isCover) presentationStyle.primaryHex else presentationStyle.bgHex)
-    val titleColor = parseHexColor(if (isCover) "#FFFFFF" else (slide.customAccentHex ?: presentationStyle.primaryHex))
+    val titleColor = parseHexColor(if (isCover) "#FFFFFF" else (section.customAccentHex ?: presentationStyle.primaryHex))
     val textColor = parseHexColor(if (isCover) "#F6F2E9" else presentationStyle.textHex)
     val accentColor = parseHexColor(presentationStyle.accentHex)
-    val slideDir = if (deckLanguage == DeckLanguage.ENGLISH) LayoutDirection.Ltr else LayoutDirection.Rtl
+    val docDir = if (deckLanguage == DeckLanguage.ENGLISH) LayoutDirection.Ltr else LayoutDirection.Rtl
 
-    CompositionLocalProvider(LocalLayoutDirection provides slideDir) {
+    CompositionLocalProvider(LocalLayoutDirection provides docDir) {
         Surface(
             color = bg,
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.2.dp, accentColor.copy(alpha = 0.55f)),
             shadowElevation = 6.dp,
-            modifier = modifier.fillMaxWidth().aspectRatio(16f / 9f)
+            modifier = modifier.fillMaxWidth().aspectRatio(595f / 720f)
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Top thin theme ribbon
-                Box(modifier = Modifier.fillMaxWidth().height(4.dp).background(accentColor))
+                // Top A4 editorial band
+                Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(accentColor))
 
                 Column(
-                    modifier = Modifier.fillMaxSize().padding(14.dp),
+                    modifier = Modifier.fillMaxSize().padding(15.dp),
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     if (isCover) {
-                        Spacer(modifier = Modifier.weight(0.3f))
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Spacer(modifier = Modifier.weight(0.25f))
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Surface(
                                 color = accentColor.copy(alpha = 0.2f),
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "HIRADIA ACADEMIC DECK",
+                                    text = "HIRADIA • ACADEMIC PDF",
                                     color = accentColor,
-                                    fontSize = 8.sp,
+                                    fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                             Text(
-                                text = slide.title.ifBlank { "Untitled Slide" },
+                                text = section.title.ifBlank { "Untitled Section" },
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                lineHeight = 23.sp,
-                                maxLines = 2,
+                                fontSize = 19.sp,
+                                lineHeight = 25.sp,
+                                maxLines = 3,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (slide.subtitle.isNotBlank()) {
+                            if (section.subtitle.isNotBlank()) {
                                 Text(
-                                    text = slide.subtitle,
+                                    text = section.subtitle,
                                     color = accentColor,
-                                    fontSize = 11.5.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            if (slide.bodyParagraph.isNotBlank()) {
+                            if (section.bodyParagraph.isNotBlank()) {
                                 Text(
-                                    text = slide.bodyParagraph,
-                                    color = textColor.copy(alpha = 0.88f),
-                                    fontSize = 9.2.sp,
-                                    lineHeight = 12.sp,
-                                    maxLines = 2,
+                                    text = section.bodyParagraph,
+                                    color = textColor.copy(alpha = 0.9f),
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 4,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Box(modifier = Modifier.width(64.dp).height(2.dp).background(accentColor))
+                            Box(modifier = Modifier.width(68.dp).height(2.dp).background(accentColor))
                         }
-                        Spacer(modifier = Modifier.weight(0.4f))
+                        Spacer(modifier = Modifier.weight(0.45f))
                     } else {
-                        Column {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "HIRADIA ACADEMIC PDF • ${section.layoutType.titleEn}",
+                                    color = accentColor,
+                                    fontSize = 8.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    color = titleColor.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "#$sectionNumber",
+                                        color = titleColor,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
                             Text(
-                                text = slide.title.ifBlank { "Untitled Slide" },
+                                text = section.title.ifBlank { "Untitled Section" },
                                 color = titleColor,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = (14.2f * slide.textScale).sp,
-                                lineHeight = (18.5f * slide.textScale).sp,
+                                fontSize = (14.6f * section.textScale).sp,
+                                lineHeight = (19f * section.textScale).sp,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (slide.subtitle.isNotBlank()) {
+                            if (section.subtitle.isNotBlank()) {
                                 Text(
-                                    text = slide.subtitle,
+                                    text = section.subtitle,
                                     color = accentColor,
-                                    fontSize = (10f * slide.textScale).sp,
+                                    fontSize = (10.2f * section.textScale).sp,
                                     fontWeight = FontWeight.SemiBold,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Box(modifier = Modifier.fillMaxWidth().height(1.8.dp).background(accentColor.copy(alpha = 0.7f)))
+                            Box(modifier = Modifier.fillMaxWidth().height(1.6.dp).background(accentColor.copy(alpha = 0.7f)))
                         }
 
-                        val activeImg = slide.imagePath?.takeIf { it.isNotBlank() && File(it).exists() }
-                            ?: slide.originalImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                        val activeImg = section.imagePath?.takeIf { it.isNotBlank() && File(it).exists() }
+                            ?: section.originalImagePath?.takeIf { it.isNotBlank() && File(it).exists() }
 
-                        Row(
-                            modifier = Modifier.weight(1f).padding(vertical = 6.dp).clipToBounds(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        Column(
+                            modifier = Modifier.weight(1f).padding(vertical = 7.dp).clipToBounds(),
+                            verticalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Column(
-                                modifier = Modifier.weight(if (activeImg != null) 0.57f else 1f),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                if (slide.bodyParagraph.isNotBlank()) {
+                            if (section.bodyParagraph.isNotBlank()) {
+                                Text(
+                                    text = section.bodyParagraph,
+                                    color = textColor,
+                                    fontSize = (9.8f * section.textScale).sp,
+                                    lineHeight = (13.4f * section.textScale).sp,
+                                    maxLines = if (activeImg != null) 3 else 5,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            if (activeImg != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(112.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(Color.White)
+                                        .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+                                ) {
+                                    AsyncImage(
+                                        model = File(activeImg),
+                                        contentDescription = section.imageCaption.ifBlank { section.title },
+                                        contentScale = ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize().padding(4.dp)
+                                    )
+                                    val badgeTag = when (section.imageSourceType) {
+                                        ImageSourceType.WEB_FETCHED -> "WEB"
+                                        ImageSourceType.AI_GENERATED -> "AI"
+                                        ImageSourceType.SCIENTIFIC_SCHEMATIC -> "SVG"
+                                        ImageSourceType.SOURCE_DOC -> "DOC"
+                                        ImageSourceType.NONE -> if (section.isAiGeneratedImage) "AI" else "FIG"
+                                    }
+                                    Surface(
+                                        color = if (section.imageSourceType == ImageSourceType.WEB_FETCHED) {
+                                            Color(0xFF0F4C5C)
+                                        } else titleColor.copy(alpha = 0.88f),
+                                        shape = RoundedCornerShape(6.dp),
+                                        modifier = Modifier.align(Alignment.TopEnd).padding(5.dp)
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            if (section.imageSourceType == ImageSourceType.WEB_FETCHED) {
+                                                Icon(
+                                                    imageVector = Icons.Rounded.Public,
+                                                    contentDescription = null,
+                                                    tint = Color.White,
+                                                    modifier = Modifier.size(9.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(3.dp))
+                                            }
+                                            Text(
+                                                text = badgeTag,
+                                                color = Color.White,
+                                                fontSize = 7.5.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+                                if (section.imageCaption.isNotBlank() || section.imageAttribution.isNotBlank()) {
+                                    val capLine = buildString {
+                                        if (section.imageCaption.isNotBlank()) append(section.imageCaption)
+                                        if (section.imageAttribution.isNotBlank()) {
+                                            if (isNotEmpty()) append(" • ")
+                                            append(section.imageAttribution)
+                                        }
+                                    }
                                     Text(
-                                        text = slide.bodyParagraph,
-                                        color = textColor,
-                                        fontSize = (9.6f * slide.textScale).sp,
-                                        lineHeight = (13f * slide.textScale).sp,
-                                        maxLines = 3,
+                                        text = capLine,
+                                        color = accentColor,
+                                        fontSize = 7.8.sp,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                slide.bullets.take(5).forEach { b ->
-                                    Row(verticalAlignment = Alignment.Top) {
-                                        Box(
-                                            modifier = Modifier
-                                                .padding(top = 5.dp)
-                                                .size(4.dp)
-                                                .clip(CircleShape)
-                                                .background(accentColor)
-                                        )
-                                        Spacer(modifier = Modifier.width(5.dp))
-                                        Text(
-                                            text = b,
-                                            color = textColor,
-                                            fontSize = (9.2f * slide.textScale).sp,
-                                            lineHeight = (12.2f * slide.textScale).sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
+                            }
+
+                            section.bullets.take(if (activeImg != null) 3 else 5).forEach { b ->
+                                Row(verticalAlignment = Alignment.Top) {
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(top = 5.dp)
+                                            .size(4.dp)
+                                            .clip(CircleShape)
+                                            .background(accentColor)
+                                    )
+                                    Spacer(modifier = Modifier.width(5.dp))
+                                    Text(
+                                        text = b,
+                                        color = textColor,
+                                        fontSize = (9.3f * section.textScale).sp,
+                                        lineHeight = (12.5f * section.textScale).sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
-                                slide.processSteps.take(4).forEachIndexed { idx, step ->
-                                    Surface(
-                                        color = titleColor.copy(alpha = 0.08f),
-                                        shape = RoundedCornerShape(6.dp),
+                            }
+
+                            section.processSteps.take(3).forEachIndexed { idx, step ->
+                                Surface(
+                                    color = titleColor.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "${idx + 1}. $step",
+                                        color = titleColor,
+                                        fontSize = (8.8f * section.textScale).sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+
+                            if (section.formulas.isNotEmpty()) {
+                                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                                    Column(
+                                        verticalArrangement = Arrangement.spacedBy(2.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text(
-                                            text = "${idx + 1}. $step",
-                                            color = titleColor,
-                                            fontSize = (8.8f * slide.textScale).sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                        )
-                                    }
-                                }
-                                if (slide.formulas.isNotEmpty()) {
-                                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-                                        Column(
-                                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            slide.formulas.take(3).forEach { formula ->
-                                                val cleanFormula = formula.trim()
-                                                if (cleanFormula.isNotEmpty()) {
-                                                    Surface(
-                                                        color = accentColor.copy(alpha = 0.14f),
-                                                        border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.45f)),
-                                                        shape = RoundedCornerShape(6.dp),
-                                                        modifier = Modifier.fillMaxWidth()
-                                                    ) {
-                                                        Text(
-                                                            text = cleanFormula,
-                                                            color = titleColor,
-                                                            fontSize = (8.7f * slide.textScale).sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                        )
-                                                    }
+                                        section.formulas.take(2).forEach { formula ->
+                                            val cleanFormula = formula.trim()
+                                            if (cleanFormula.isNotEmpty()) {
+                                                Surface(
+                                                    color = accentColor.copy(alpha = 0.14f),
+                                                    border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.45f)),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = cleanFormula,
+                                                        color = titleColor,
+                                                        fontSize = (8.7f * section.textScale).sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
                                                 }
                                             }
                                         }
                                     }
                                 }
-                                if (slide.tableHeaders.isNotEmpty()) {
-                                    Surface(
-                                        color = titleColor.copy(alpha = 0.07f),
-                                        shape = RoundedCornerShape(6.dp),
-                                        border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.4f)),
-                                        modifier = Modifier.fillMaxWidth().padding(top = 2.dp)
-                                    ) {
-                                        Column {
+                            }
+
+                            if (section.tableHeaders.isNotEmpty()) {
+                                Surface(
+                                    color = titleColor.copy(alpha = 0.07f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(0.6.dp, accentColor.copy(alpha = 0.4f)),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .background(titleColor.copy(alpha = 0.88f))
+                                                .padding(horizontal = 5.dp, vertical = 2.dp)
+                                        ) {
+                                            section.tableHeaders.take(3).forEach { hdr ->
+                                                Text(
+                                                    text = hdr,
+                                                    color = Color.White,
+                                                    fontSize = 7.5.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        section.tableRows.take(2).forEach { r ->
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .background(titleColor.copy(alpha = 0.88f))
                                                     .padding(horizontal = 5.dp, vertical = 2.dp)
                                             ) {
-                                                slide.tableHeaders.take(3).forEach { hdr ->
+                                                r.take(3).forEach { cell ->
                                                     Text(
-                                                        text = hdr,
-                                                        color = Color.White,
+                                                        text = cell,
+                                                        color = textColor,
                                                         fontSize = 7.5.sp,
-                                                        fontWeight = FontWeight.Bold,
                                                         maxLines = 1,
                                                         overflow = TextOverflow.Ellipsis,
                                                         modifier = Modifier.weight(1f)
                                                     )
                                                 }
                                             }
-                                            slide.tableRows.take(3).forEach { r ->
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
-                                                ) {
-                                                    r.take(3).forEach { cell ->
-                                                        Text(
-                                                            text = cell,
-                                                            color = textColor,
-                                                            fontSize = 7.5.sp,
-                                                            maxLines = 1,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                    }
-                                                }
-                                            }
                                         }
                                     }
                                 }
                             }
 
-                            if (activeImg != null) {
-                                Column(
-                                    modifier = Modifier.weight(0.43f),
-                                    horizontalAlignment = Alignment.CenterHorizontally
+                            if (section.studyNotes.isNotBlank()) {
+                                Surface(
+                                    color = accentColor.copy(alpha = 0.13f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .weight(1f)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(Color.White)
-                                            .border(1.dp, accentColor.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
-                                    ) {
-                                        AsyncImage(
-                                            model = File(activeImg),
-                                            contentDescription = slide.imageCaption.ifBlank { slide.title },
-                                            contentScale = ContentScale.Fit,
-                                            modifier = Modifier.fillMaxSize().padding(3.dp)
-                                        )
-                                        val badgeTag = when {
-                                            slide.isAiGeneratedImage -> "AI"
-                                            slide.imagePath != slide.originalImagePath -> "SVG"
-                                            else -> "DOC"
-                                        }
-                                        Surface(
-                                            color = titleColor.copy(alpha = 0.85f),
-                                            shape = RoundedCornerShape(6.dp),
-                                            modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                                        ) {
-                                            Text(
-                                                text = badgeTag,
-                                                color = Color.White,
-                                                fontSize = 7.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
-                                            )
-                                        }
-                                    }
-                                    if (slide.imageCaption.isNotBlank()) {
-                                        Text(
-                                            text = slide.imageCaption,
-                                            color = accentColor,
-                                            fontSize = 7.8.sp,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier.padding(top = 2.dp)
-                                        )
-                                    }
+                                    Text(
+                                        text = section.studyNotes,
+                                        color = titleColor,
+                                        fontSize = 8.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
                                 }
                             }
                         }
@@ -488,17 +587,24 @@ fun SlideCanvasPreview(
                     ) {
                         Text(
                             text = buildString {
-                                append("HIRADIA")
-                                if (slide.sourcePageRef.isNotBlank()) append(" • ${slide.sourcePageRef}")
-                                if (slide.isAiGeneratedImage) append(" • AI Visual")
-                                else if (slide.imagePath != null && slide.imagePath != slide.originalImagePath) append(" • Schematic")
+                                append("HIRADIA PDF")
+                                if (section.sourcePageRef.isNotBlank()) append(" • ${section.sourcePageRef}")
+                                when (section.imageSourceType) {
+                                    ImageSourceType.WEB_FETCHED -> append(" • Web Figure")
+                                    ImageSourceType.AI_GENERATED -> append(" • AI Visual")
+                                    ImageSourceType.SCIENTIFIC_SCHEMATIC -> append(" • Schematic")
+                                    ImageSourceType.SOURCE_DOC -> append(" • Source Doc")
+                                    ImageSourceType.NONE -> Unit
+                                }
                             },
                             color = accentColor,
-                            fontSize = 8.sp
+                            fontSize = 8.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (includePageNumbers) {
                             Text(
-                                text = "$slideNumber / $totalSlides",
+                                text = "$sectionNumber / $totalSections",
                                 color = accentColor,
                                 fontSize = 8.sp,
                                 fontWeight = FontWeight.Bold

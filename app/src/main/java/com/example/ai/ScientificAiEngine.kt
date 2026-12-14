@@ -5,14 +5,16 @@ import android.graphics.Bitmap
 import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
 import com.example.model.DocFormat
+import com.example.model.ImageSourceType
 import com.example.model.IssueSeverity
 import com.example.model.OutlineSection
+import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PdfSectionItem
+import com.example.model.PdfSectionLayout
 import com.example.model.ProjectSettings
 import com.example.model.QualityControlReport
 import com.example.model.QualityIssue
 import com.example.model.ScientificOutline
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
 import com.example.model.UploadedDocItem
 import com.example.model.WritingStyle
 import com.example.processing.DocumentProcessor
@@ -89,16 +91,16 @@ data class AnalysisProgressUpdate(
     val exceptionType: String? = null
 )
 
-data class SlideGenerationProgress(
+data class PdfSectionGenerationProgress(
     val stageFa: String,
     val stageEn: String,
     val completedBatches: Int,
     val totalBatches: Int,
-    val generatedSlidesCount: Int
+    val generatedSectionsCount: Int
 )
 
-data class SlideGenerationResult(
-    val slides: List<SlideItem>,
+data class PdfSectionGenerationResult(
+    val sections: List<PdfSectionItem>,
     val failedSectionIds: List<String> = emptyList(),
     val failedSectionTitles: List<String> = emptyList(),
     val errorSummary: String? = null,
@@ -110,6 +112,7 @@ class ScientificAiEngine(
     private val documentProcessor: DocumentProcessor,
     private val apiKeyPool: ApiKeyPoolManager,
     private val restClient: GeminiRestClient = GeminiRestClient(),
+    private val webImageFetcher: WebImageFetcher = WebImageFetcher(context),
     val eventLogger: AiEventLogger = AiEventLogger(),
     val circuitBreaker: AiCircuitBreaker = AiCircuitBreaker(
         failureThreshold = 6,
@@ -124,7 +127,7 @@ class ScientificAiEngine(
         "unavailable", "overloaded", "high demand", "resource exhausted",
         "resource_exhausted", "quota", "rate limit", "too many requests", "deadline exceeded"
     )
-    private val deckCache = ConcurrentHashMap<String, List<SlideItem>>()
+    private val pdfSectionCache = ConcurrentHashMap<String, List<PdfSectionItem>>()
 
     private data class AnalysisWorkUnit(
         val index: Int,
@@ -134,12 +137,12 @@ class ScientificAiEngine(
         val containsDenseVisuals: Boolean = false
     )
 
-    private data class SlideBatchSpec(
+    private data class PdfBatchSpec(
         val batchIndex: Int,
         val sections: List<OutlineSection>,
         val includeIntro: Boolean,
         val includeOutro: Boolean,
-        val targetSlideCount: Int
+        val targetSectionCount: Int
     )
 
     private fun imageOutputDir(): File {
@@ -938,7 +941,7 @@ class ScientificAiEngine(
         checkpointStore.clear(projectId)
         onProgress(
             AnalysisProgressUpdate(
-                stage = "آماده برای بازنویسی و ساخت اسلاید (${merged.sections.size} سرفصل علمی)",
+                stage = "آماده برای بازنویسی علمی و ساخت PDF (${merged.sections.size} سرفصل علمی)",
                 completedUnits = units.size,
                 totalUnits = units.size,
                 currentModel = latestModelName.get(),
@@ -1125,7 +1128,7 @@ class ScientificAiEngine(
         return chunks.take(maxChunks)
     }
 
-    private fun computeDeckCacheKey(
+    private fun computePdfCacheKey(
         outline: ScientificOutline,
         settings: ProjectSettings,
         docs: List<UploadedDocItem>
@@ -1136,11 +1139,11 @@ class ScientificAiEngine(
             outline.sections.filter { it.included }.forEach { s ->
                 append(s.id).append(':').append(s.title).append(':').append(s.keyConcepts.joinToString(",")).append(';')
             }
+            append(settings.pdfLayoutMode.name).append('|')
             append(settings.contentLevel.name).append('|')
             append(settings.writingStyle.name).append('|')
             append(settings.deckLanguage.name).append('|')
-            append(settings.slideCountMode.name).append('|')
-            append(settings.customSlideCount).append('|')
+            append(settings.imageStrategy.name).append('|')
             append(settings.includeObjectives).append('|')
             append(settings.includeComparisonTables).append('|')
             append(settings.includeFlowcharts).append('|')
@@ -1152,7 +1155,7 @@ class ScientificAiEngine(
         return raw.hashCode().toString()
     }
 
-    suspend fun generateSlidesFromOutline(
+    suspend fun generatePdfSectionsFromOutline(
         outline: ScientificOutline,
         settings: ProjectSettings,
         docs: List<UploadedDocItem>,
@@ -1160,9 +1163,9 @@ class ScientificAiEngine(
         checkpointStore: AnalysisCheckpointStore? = null,
         sectionIdsFilter: Set<String>? = null,
         forceRefresh: Boolean = false,
-        onProgress: (SlideGenerationProgress) -> Unit = {},
-        onBatchSlidesReady: suspend (orderedSlidesSoFar: List<SlideItem>, completedBatches: Int, totalBatches: Int) -> Unit = { _, _, _ -> }
-    ): SlideGenerationResult = withContext(Dispatchers.IO) {
+        onProgress: (PdfSectionGenerationProgress) -> Unit = {},
+        onBatchSectionsReady: suspend (orderedSectionsSoFar: List<PdfSectionItem>, completedBatches: Int, totalBatches: Int) -> Unit = { _, _, _ -> }
+    ): PdfSectionGenerationResult = withContext(Dispatchers.IO) {
         val allIncluded = outline.sections.filter { it.included }
         val activeSections = if (sectionIdsFilter != null) {
             allIncluded.filter { it.id in sectionIdsFilter }
@@ -1170,26 +1173,26 @@ class ScientificAiEngine(
             allIncluded
         }
         if (activeSections.isEmpty()) {
-            return@withContext SlideGenerationResult(slides = emptyList())
+            return@withContext PdfSectionGenerationResult(sections = emptyList())
         }
 
-        val cacheKey = computeDeckCacheKey(outline, settings, docs)
+        val cacheKey = computePdfCacheKey(outline, settings, docs)
         if (forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
-            checkpointStore.clearSlideCheckpoint(projectId)
+            checkpointStore.clearPdfCheckpoint(projectId)
         }
         if (!forceRefresh && sectionIdsFilter == null) {
-            deckCache[cacheKey]?.let { cachedSlides ->
+            pdfSectionCache[cacheKey]?.let { cachedSections ->
                 onProgress(
-                    SlideGenerationProgress(
-                        stageFa = "بازیابی فوری ${cachedSlides.size} اسلاید از حافظه کش",
-                        stageEn = "Loaded ${cachedSlides.size} cached slides",
+                    PdfSectionGenerationProgress(
+                        stageFa = "بازیابی فوری ${cachedSections.size} بخش PDF از حافظه کش",
+                        stageEn = "Loaded ${cachedSections.size} cached PDF sections",
                         completedBatches = 1,
                         totalBatches = 1,
-                        generatedSlidesCount = cachedSlides.size
+                        generatedSectionsCount = cachedSections.size
                     )
                 )
-                onBatchSlidesReady(cachedSlides, 1, 1)
-                return@withContext SlideGenerationResult(slides = cachedSlides, fromCache = true)
+                onBatchSectionsReady(cachedSections, 1, 1)
+                return@withContext PdfSectionGenerationResult(sections = cachedSections, fromCache = true)
             }
         }
 
@@ -1200,36 +1203,28 @@ class ScientificAiEngine(
             else -> 2
         }.coerceIn(1, 3)
 
-        val totalTargetSlides = when {
-            settings.slideCountMode.targetCount > 0 -> settings.slideCountMode.targetCount
-            settings.customSlideCount > 0 && settings.slideCountMode.name == "CUSTOM" -> settings.customSlideCount
-            else -> (activeSections.size + 1 + (if (settings.includeObjectives) 1 else 0) + (if (settings.includeSummary || settings.includeGlossary) 1 else 0)).coerceIn(4, 24)
-        }
-
         val sectionGroups = activeSections.chunked(sectionsPerBatch)
         val batches = sectionGroups.mapIndexed { idx, group ->
             val isFirst = idx == 0 && sectionIdsFilter == null
             val isLast = idx == sectionGroups.lastIndex && sectionIdsFilter == null
-            val ratio = group.size.toFloat() / activeSections.size.toFloat()
-            val batchSlideTarget = ((totalTargetSlides * ratio).toInt())
-                .coerceAtLeast(group.size + (if (isFirst) 1 else 0))
-                .coerceAtMost(7)
-            SlideBatchSpec(
+            val extra = (if (isFirst && settings.includeObjectives) 1 else 0) +
+                (if (isLast && settings.includeSummary) 1 else 0)
+            PdfBatchSpec(
                 batchIndex = idx,
                 sections = group,
                 includeIntro = isFirst,
                 includeOutro = isLast,
-                targetSlideCount = batchSlideTarget
+                targetSectionCount = (group.size + extra).coerceIn(1, 6)
             )
         }
 
         val usingPool = apiKeyPool.hasAnyEnabledKey()
-        val batchResults = sortedMapOf<Int, List<SlideItem>>()
+        val batchResults = sortedMapOf<Int, List<PdfSectionItem>>()
         val sourceImages = docs.flatMap { it.pageImagePaths }
-        val slideCkptSig = checkpointStore?.computeDeckSignature(outline, settings).orEmpty()
+        val pdfCkptSig = checkpointStore?.computePdfSignature(outline, settings).orEmpty()
 
         if (!forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
-            checkpointStore.loadSlideCheckpoint(projectId, slideCkptSig)?.let { ckpt ->
+            checkpointStore.loadPdfCheckpoint(projectId, pdfCkptSig)?.let { ckpt ->
                 if (ckpt.totalBatches == batches.size) {
                     batchResults.putAll(ckpt.completedBatches)
                 }
@@ -1248,25 +1243,25 @@ class ScientificAiEngine(
         val completedBatches = AtomicInteger(batchResults.size)
 
         if (batchResults.isNotEmpty()) {
-            val resumedSlides = attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
+            val resumedSections = attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
             onProgress(
-                SlideGenerationProgress(
-                    stageFa = "بازیابی ${batchResults.size} بسته از ${batches.size} از Checkpoint؛ ادامه از بسته ${batchResults.size + 1}...",
+                PdfSectionGenerationProgress(
+                    stageFa = "بازیابی ${batchResults.size} بسته از ${batches.size}؛ ادامه نگارش بخش ${batchResults.size + 1}...",
                     stageEn = "Resumed ${batchResults.size}/${batches.size} batches from checkpoint",
                     completedBatches = batchResults.size,
                     totalBatches = batches.size,
-                    generatedSlidesCount = resumedSlides.size
+                    generatedSectionsCount = resumedSections.size
                 )
             )
-            onBatchSlidesReady(resumedSlides, batchResults.size, batches.size)
+            onBatchSectionsReady(resumedSections, batchResults.size, batches.size)
         } else {
             onProgress(
-                SlideGenerationProgress(
-                    stageFa = "در حال بازنویسی علمی و ساخت اسلایدها (${batches.size} بسته موازی)...",
-                    stageEn = "Rewriting scientific content across ${batches.size} batch(es)...",
+                PdfSectionGenerationProgress(
+                    stageFa = "در حال بازنویسی علمی و تدوین بخش‌های PDF (${batches.size} بسته)...",
+                    stageEn = "Drafting structured PDF sections across ${batches.size} batch(es)...",
                     completedBatches = 0,
                     totalBatches = batches.size,
-                    generatedSlidesCount = 0
+                    generatedSectionsCount = 0
                 )
             )
         }
@@ -1277,31 +1272,31 @@ class ScientificAiEngine(
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             currentCoroutineContext().ensureActive()
-                            val promptText = buildSlideBatchPrompt(outline, settings, batch, batches.size)
+                            val promptText = buildPdfBatchPrompt(outline, settings, batch, batches.size)
                             try {
                                 val jsonStr = executeJsonWithPoolOrFirebase(
                                     promptText = promptText,
-                                    restSchema = AiSchemasAndParsers.restDeckSchema(),
-                                    firebaseSchema = AiSchemasAndParsers.deckSchema,
-                                    requestLabel = "Slides ${batch.batchIndex + 1}/${batches.size}",
+                                    restSchema = AiSchemasAndParsers.restPdfSectionsSchema(),
+                                    firebaseSchema = AiSchemasAndParsers.pdfSectionsSchema,
+                                    requestLabel = "PDF ${batch.batchIndex + 1}/${batches.size}",
                                     preferIdleKeys = concurrency > 1,
                                     minTimeoutMs = 54_000,
-                                    temperature = 0.35,
+                                    temperature = 0.3,
                                     onLog = { msg ->
-                                        eventLogger.log(AiEventSeverity.INFO, "SlideBuilder", msg)
+                                        eventLogger.log(AiEventSeverity.INFO, "PdfBuilder", msg)
                                     }
                                 )
                                 if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
-                                val parsedSlides = AiSchemasAndParsers.parseDeckJson(jsonStr)
-                                if (parsedSlides.isEmpty()) error("خروجی اسلاید قابل خواندن نبود.")
+                                val parsedSections = AiSchemasAndParsers.parsePdfSectionsJson(jsonStr)
+                                if (parsedSections.isEmpty()) error("خروجی بخش‌های PDF قابل خواندن نبود.")
 
                                 val orderedSoFar = mergeMutex.withLock {
-                                    batchResults[batch.batchIndex] = parsedSlides
+                                    batchResults[batch.batchIndex] = parsedSections
                                     if (sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
-                                        checkpointStore.saveSlideCheckpoint(
-                                            SlideCheckpointData(
+                                        checkpointStore.savePdfCheckpoint(
+                                            PdfSectionCheckpointData(
                                                 projectId = projectId,
-                                                signature = slideCkptSig,
+                                                signature = pdfCkptSig,
                                                 totalBatches = batches.size,
                                                 completedBatches = batchResults.toMap()
                                             )
@@ -1311,26 +1306,26 @@ class ScientificAiEngine(
                                 }
                                 val doneCount = completedBatches.incrementAndGet()
                                 onProgress(
-                                    SlideGenerationProgress(
-                                        stageFa = "بسته ${doneCount} از ${batches.size} آماده شد (${orderedSoFar.size} اسلاید در استودیو)",
-                                        stageEn = "Batch $doneCount/${batches.size} ready (${orderedSoFar.size} slides)",
+                                    PdfSectionGenerationProgress(
+                                        stageFa = "بسته $doneCount از ${batches.size} آماده شد (${orderedSoFar.size} بخش PDF)",
+                                        stageEn = "Batch $doneCount/${batches.size} ready (${orderedSoFar.size} PDF sections)",
                                         completedBatches = doneCount,
                                         totalBatches = batches.size,
-                                        generatedSlidesCount = orderedSoFar.size
+                                        generatedSectionsCount = orderedSoFar.size
                                     )
                                 )
-                                onBatchSlidesReady(orderedSoFar, doneCount, batches.size)
+                                onBatchSectionsReady(orderedSoFar, doneCount, batches.size)
                             } catch (e: CancellationException) {
                                 throw e
                             } catch (e: Exception) {
                                 val cleanErr = sanitizeSensitiveMessage(
                                     (e as? RecoverableAnalysisException)?.userMessage ?: e.localizedMessage,
                                     150
-                                ).ifBlank { "خطا در بازنویسی این بخش" }
+                                ).ifBlank { "خطا در نگارش این بخش PDF" }
                                 eventLogger.log(
                                     AiEventSeverity.ERROR,
-                                    "SlideBuilder",
-                                    "بسته اسلاید ${batch.batchIndex + 1} با خطا مواجه شد: $cleanErr",
+                                    "PdfBuilder",
+                                    "بسته PDF ${batch.batchIndex + 1} با خطا مواجه شد: $cleanErr",
                                     e
                                 )
                                 mergeMutex.withLock {
@@ -1347,18 +1342,18 @@ class ScientificAiEngine(
             }
         }
 
-        val finalSlides = mergeMutex.withLock {
+        val finalSections = mergeMutex.withLock {
             attachSourceImagesAndIndex(batchResults.values.flatten(), settings, sourceImages)
         }
-        if (sectionIdsFilter == null && failedSectionIds.isEmpty() && finalSlides.isNotEmpty()) {
-            deckCache[cacheKey] = finalSlides
+        if (sectionIdsFilter == null && failedSectionIds.isEmpty() && finalSections.isNotEmpty()) {
+            pdfSectionCache[cacheKey] = finalSections
             if (projectId.isNotBlank()) {
-                checkpointStore?.clearSlideCheckpoint(projectId)
+                checkpointStore?.clearPdfCheckpoint(projectId)
             }
         }
 
-        SlideGenerationResult(
-            slides = finalSlides,
+        PdfSectionGenerationResult(
+            sections = finalSections,
             failedSectionIds = failedSectionIds.distinct(),
             failedSectionTitles = failedSectionTitles.distinct(),
             errorSummary = failureReasons.distinct().firstOrNull()
@@ -1366,69 +1361,82 @@ class ScientificAiEngine(
     }
 
     private fun attachSourceImagesAndIndex(
-        slides: List<SlideItem>,
+        sections: List<PdfSectionItem>,
         settings: ProjectSettings,
         sourceImages: List<String>
-    ): List<SlideItem> = slides.mapIndexed { idx, slide ->
+    ): List<PdfSectionItem> = sections.mapIndexed { idx, section ->
         val matchedOriginal = if (sourceImages.isNotEmpty() &&
-            (slide.layoutType == SlideLayoutType.DIAGRAM_FOCUS || slide.imagePrompt.isNotBlank())
+            (section.layoutType == PdfSectionLayout.DIAGRAM_FOCUS || section.imagePrompt.isNotBlank() || section.webImageQuery.isNotBlank())
         ) {
             sourceImages[idx % sourceImages.size]
         } else null
 
-        slide.copy(
+        val preserve = settings.imageStrategy.name == "PRESERVE_ORIGINAL"
+        section.copy(
             index = idx,
-            originalImagePath = slide.originalImagePath ?: matchedOriginal,
-            imagePath = slide.imagePath ?: if (settings.imageStrategy.name == "PRESERVE_ORIGINAL") matchedOriginal else null
+            originalImagePath = section.originalImagePath ?: matchedOriginal,
+            imagePath = section.imagePath ?: if (preserve) matchedOriginal else null,
+            imageSourceType = if (section.imagePath != null) {
+                section.imageSourceType
+            } else if (preserve && matchedOriginal != null) {
+                ImageSourceType.SOURCE_DOC
+            } else {
+                ImageSourceType.NONE
+            }
         )
     }
 
-    private fun buildSlideBatchPrompt(
+    private fun buildPdfBatchPrompt(
         outline: ScientificOutline,
         settings: ProjectSettings,
-        batch: SlideBatchSpec,
+        batch: PdfBatchSpec,
         totalBatches: Int
     ): String = buildString {
         val depthRule = when (settings.contentLevel) {
-            ContentLevel.CONCISE -> "High-yield synthesis: 3-4 crisp analytical bullets + 1-2 sentence synthesis paragraph."
-            ContentLevel.STANDARD -> "Balanced university lecture deck: 4 analytical bullets (Concept: precise mechanism/detail) + clear 2-sentence explanatory bodyParagraph."
-            ContentLevel.DETAILED -> "Detailed scientific slide prose: 4-5 evidence-backed bullets preserving quantitative thresholds, mechanisms, and caveats + thorough 2-3 sentence bodyParagraph & lecturer speakerNotes."
-            ContentLevel.VERY_DETAILED -> "Comprehensive graduate-level deck: deep mechanism breakdown, formulas/comparisons, rich bodyParagraph, and detailed speakerNotes."
+            ContentLevel.CONCISE -> "High-yield study handbook: crisp 2-sentence bodyParagraph + 3-4 dense analytical bullets."
+            ContentLevel.STANDARD -> "Balanced university textbook/PDF handbook: cohesive 3-sentence explanatory bodyParagraph + 4 analytical bullets (Concept: precise mechanism/detail)."
+            ContentLevel.DETAILED -> "Detailed scientific document: thorough 3-4 sentence bodyParagraph preserving quantitative thresholds, mechanisms, and caveats + 4-5 evidence-backed bullets & exam/clinical studyNotes."
+            ContentLevel.VERY_DETAILED -> "Comprehensive graduate-grade PDF monograph: deep mechanism breakdown, formulas/comparisons, rich bodyParagraph, and detailed studyNotes."
         }
         val langRule = when (settings.deckLanguage) {
-            DeckLanguage.PERSIAN -> "Write ALL slide titles, subtitles, bullets, bodyParagraph, processSteps, tableHeaders/tableRows, imageCaption, and speakerNotes in eloquent, publication-grade academic Persian (RTL). Keep universal chemical/math formulas accurate."
-            DeckLanguage.ENGLISH -> "Write ALL slide content in publication-grade formal academic English (LTR)."
-            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write eloquent academic Persian (RTL) prose and format key scientific terms cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem). Keep imagePrompt in clear English for the illustration engine."
+            DeckLanguage.PERSIAN -> "Write ALL PDF section titles, subtitles, bullets, bodyParagraph, processSteps, tableHeaders/tableRows, imageCaption, and studyNotes in eloquent, publication-grade academic Persian (RTL). Keep universal chemical/math formulas accurate."
+            DeckLanguage.ENGLISH -> "Write ALL PDF section content in publication-grade formal academic English (LTR)."
+            DeckLanguage.BILINGUAL_PERSIAN_ENGLISH -> "Write eloquent academic Persian (RTL) prose and format key scientific terms cleanly as: فارسی (English), e.g., مریستم رأسی (Apical Meristem). Keep webImageQuery and imagePrompt in clear English."
+        }
+        val layoutGuide = when (settings.pdfLayoutMode) {
+            PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> "Editorial A4 handbook layout balancing explanatory prose, bullets, equations, and figures."
+            PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> "Compact exam-ready PDF notes emphasizing high-yield distinctions, formulas, and concise bullets."
+            PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> "Illustrated scientific PDF report highlighting rich figures (webImageQuery + imagePrompt) alongside clear explanations."
         }
 
-        appendLine("You are HIRADIA Senior Academic Presentation Author & Scientific Illustrator.")
-        appendLine("Generate ~${batch.targetSlideCount} cohesive, insightful JSON slides for Batch ${batch.batchIndex + 1}/$totalBatches.")
+        appendLine("You are HIRADIA Senior Academic Author, Scientific Editor & Visual Researcher.")
+        appendLine("Generate ~${batch.targetSectionCount} cohesive, publication-grade JSON PDF sections for Batch ${batch.batchIndex + 1}/$totalBatches.")
         appendLine("QUALITY & STRUCTURE MANDATES:")
-        appendLine("- Return valid JSON matching schema {\"slides\": [...]} ONLY.")
+        appendLine("- Return valid JSON matching schema {\"sections\": [...]} ONLY.")
+        appendLine("- PDF Layout Style: $layoutGuide")
         appendLine("- Writing mode: ${settings.writingStyle.name}. Depth: $depthRule")
         appendLine("- Language: $langRule")
-        appendLine("- NEVER produce generic filler, vague one-word bullets, or fabricated facts/numbers. Every bullet must communicate a concrete mechanism, distinction, formula, or empirical insight formatted cleanly (e.g., 'اصل کلیدی: توضیح کامل علمی...').")
-        appendLine("- Populate 'bodyParagraph' on content slides with 2-3 cohesive academic sentences connecting the ideas (NOT empty).")
-        appendLine("- Whenever equations, chemical reactions, or quantitative laws apply to a slide, populate 'formulas[]' with clean, human-readable Unicode formulas (e.g., 'ΔG = ΔH - T·ΔS', '6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂') rather than raw LaTeX backslashes.")
-        appendLine("- Populate 'speakerNotes' with practical lecture commentary or exam/clinical takeaway tips.")
-        appendLine("- Use layoutType diversity matched to content:")
+        appendLine("- NEVER produce vague filler, one-word bullets, or fabricated facts/numbers.")
+        appendLine("- Populate 'bodyParagraph' on content sections with cohesive academic prose connecting concepts cleanly.")
+        appendLine("- Whenever equations, chemical reactions, or quantitative laws apply, populate 'formulas[]' with clean Unicode symbols (e.g., 'ΔG = ΔH - T·ΔS', '6CO₂ + 6H₂O → C₆H₁₂O₆ + 6O₂').")
+        appendLine("- Populate 'studyNotes' with practical exam tips, deeper derivations, or key clinical/experimental takeaways.")
+        appendLine("- Use layoutType matched to content:")
         appendLine("  * PROCESS_STEPS: populate 3-5 ordered 'processSteps' when sequential stages/mechanisms exist.")
-        appendLine("  * COMPARISON_TABLE: when comparing structures, methods, or parameters (includeComparisonTables=${settings.includeComparisonTables}), populate 'tableHeaders' (2-4 cols) and 'tableRows' (2-4 rows).")
-        appendLine("  * DIAGRAM_FOCUS & CONCEPT_EXPLANATION: pair clear bullets with visual explanation.")
-        appendLine("- VISUAL SYNTHESIS MANDATE: On at least half of content slides (especially CONCEPT_EXPLANATION, PROCESS_STEPS, DIAGRAM_FOCUS), write a vivid, anatomically/scientifically concrete English prompt in 'imagePrompt' (describing the exact diagram, structures, labels, directional arrows, and light academic background — NO generic clip-art) PLUS a concise localized figure title in 'imageCaption'.")
-        appendLine("- Populate 'bilingualTerms' per slide with 1-3 essential terms relevant to that slide.")
-        if (batch.includeIntro) {
-            appendLine("- Start with 1 TITLE_COVER slide for '${outline.mainSubject}' (${outline.detectedDiscipline}) with an engaging academic subtitle.")
-            if (settings.includeObjectives && outline.learningObjectives.isNotEmpty()) {
-                appendLine("- Include 1 OBJECTIVES slide covering measurable outcomes: ${outline.learningObjectives.take(5).joinToString("; ")}.")
-            }
+        appendLine("  * COMPARISON_TABLE: when comparing structures, methods, or parameters (includeComparisonTables=${settings.includeComparisonTables}), populate 'tableHeaders' (2-4 cols) and 'tableRows' (2-5 rows).")
+        appendLine("  * DIAGRAM_FOCUS & CONCEPT_EXPLANATION: pair clear prose/bullets with visual media.")
+        appendLine("- WEB & AI VISUAL MANDATE: On content sections (CONCEPT_EXPLANATION, PROCESS_STEPS, DIAGRAM_FOCUS), ALWAYS provide BOTH:")
+        appendLine("  1) 'webImageQuery': 2-5 exact English Wikimedia Commons / Wikipedia search keywords for a real scientific photo, micrograph, or anatomical diagram (e.g., 'chloroplast ultrastructure diagram' or 'mitosis fluorescence microscopy'), AND")
+        appendLine("  2) 'imagePrompt': concrete scientific AI illustration prompt with clean light ivory background, accurate proportions, and directional arrows, PLUS localized 'imageCaption'.")
+        appendLine("- Populate 'bilingualTerms' per section with 1-3 essential terms relevant to that section.")
+        if (batch.includeIntro && settings.includeObjectives && outline.learningObjectives.isNotEmpty()) {
+            appendLine("- Start with 1 OBJECTIVES section covering measurable outcomes: ${outline.learningObjectives.take(5).joinToString("; ")}.")
         }
         if (batch.includeOutro) {
             if (settings.includeSummary) {
-                appendLine("- End with 1 SUMMARY_TAKEAWAYS slide synthesizing core mechanisms and practical takeaways.")
+                appendLine("- End with 1 SUMMARY_TAKEAWAYS section synthesizing core mechanisms and practical takeaways.")
             }
             if (settings.includeGlossary && outline.terminology.isNotEmpty()) {
-                appendLine("- Include 1 GLOSSARY_REFERENCES slide summarizing key bilingual terms and source references.")
+                appendLine("- Include 1 GLOSSARY_REFERENCES section summarizing key bilingual terms and source references.")
             }
         }
         appendLine()
@@ -1455,44 +1463,59 @@ class ScientificAiEngine(
         }
     }
 
-    suspend fun regenerateSingleSlide(
-        slide: SlideItem,
+    suspend fun searchWebImagesForSection(
+        query: String,
+        limit: Int = 6
+    ): List<WebImageCandidate> = webImageFetcher.searchScientificImages(query, limit)
+
+    suspend fun downloadWebImageCandidate(
+        candidate: WebImageCandidate
+    ): DownloadedWebImage? = webImageFetcher.downloadCandidate(candidate)
+
+    suspend fun fetchBestWebImageForQuery(
+        query: String
+    ): DownloadedWebImage? = webImageFetcher.searchAndDownloadFirst(query)
+
+    suspend fun regenerateSinglePdfSection(
+        section: PdfSectionItem,
         outline: ScientificOutline?,
         settings: ProjectSettings,
         instruction: String
-    ): SlideItem = withContext(Dispatchers.IO) {
+    ): PdfSectionItem = withContext(Dispatchers.IO) {
         val promptText = buildString {
-            appendLine("Regenerate and elevate ONLY this single academic slide without fabricating facts or numbers.")
+            appendLine("Regenerate and elevate ONLY this single academic PDF section without fabricating facts or numbers.")
             appendLine("Language: ${settings.deckLanguage.name}. Writing mode: ${settings.writingStyle.name}. Depth: ${settings.contentLevel.name}.")
-            appendLine("User instruction: ${instruction.ifBlank { "Elevate academic precision, explanatory prose, structured insights, and visual diagram prompt." }}")
-            appendLine("Current layout: ${slide.layoutType.name}")
-            appendLine("Current title: ${slide.title}")
-            appendLine("Current subtitle: ${slide.subtitle}")
-            appendLine("Current paragraph: ${slide.bodyParagraph}")
-            appendLine("Current bullets: ${slide.bullets.joinToString(" | ")}")
-            if (slide.processSteps.isNotEmpty()) appendLine("Current processSteps: ${slide.processSteps.joinToString(" -> ")}")
-            if (slide.tableHeaders.isNotEmpty()) appendLine("Current table headers: ${slide.tableHeaders.joinToString(" | ")}")
-            if (slide.speakerNotes.isNotBlank()) appendLine("Current speaker notes: ${slide.speakerNotes}")
-            appendLine("Source page ref: ${slide.sourcePageRef}")
+            appendLine("User instruction: ${instruction.ifBlank { "Elevate academic precision, explanatory prose, structured insights, webImageQuery, and scientific figure prompt." }}")
+            appendLine("Current layout: ${section.layoutType.name}")
+            appendLine("Current title: ${section.title}")
+            appendLine("Current subtitle: ${section.subtitle}")
+            appendLine("Current paragraph: ${section.bodyParagraph}")
+            appendLine("Current bullets: ${section.bullets.joinToString(" | ")}")
+            if (section.processSteps.isNotEmpty()) appendLine("Current processSteps: ${section.processSteps.joinToString(" -> ")}")
+            if (section.tableHeaders.isNotEmpty()) appendLine("Current table headers: ${section.tableHeaders.joinToString(" | ")}")
+            if (section.studyNotes.isNotBlank()) appendLine("Current study notes: ${section.studyNotes}")
+            appendLine("Source page ref: ${section.sourcePageRef}")
             outline?.let { appendLine("Course subject context: ${it.mainSubject} (${it.detectedDiscipline})") }
         }
 
         val jsonStr = executeJsonWithPoolOrFirebase(
             promptText = promptText,
-            restSchema = AiSchemasAndParsers.restSingleSlideSchema(),
-            firebaseSchema = AiSchemasAndParsers.singleSlideSchema,
+            restSchema = AiSchemasAndParsers.restSinglePdfSectionSchema(),
+            firebaseSchema = AiSchemasAndParsers.singlePdfSectionSchema,
             minTimeoutMs = 42_000,
-            temperature = 0.35
+            temperature = 0.32
         )
         if (jsonStr.isBlank()) error("مدل پاسخ خالی برگرداند.")
         val repairedObj = AiSchemasAndParsers.extractAndRepairJsonObject(jsonStr)
-        AiSchemasAndParsers.parseSingleSlideObject(repairedObj, slide.index).copy(
-            id = slide.id,
-            imagePath = slide.imagePath,
-            originalImagePath = slide.originalImagePath,
-            isAiGeneratedImage = slide.isAiGeneratedImage,
-            textScale = slide.textScale,
-            customAccentHex = slide.customAccentHex
+        AiSchemasAndParsers.parseSinglePdfSectionObject(repairedObj, section.index).copy(
+            id = section.id,
+            imagePath = section.imagePath,
+            originalImagePath = section.originalImagePath,
+            imageSourceType = section.imageSourceType,
+            imageAttribution = section.imageAttribution,
+            isAiGeneratedImage = section.isAiGeneratedImage,
+            textScale = section.textScale,
+            customAccentHex = section.customAccentHex
         )
     }
 
@@ -1654,48 +1677,48 @@ class ScientificAiEngine(
     }
 
     suspend fun runQualityControl(
-        slides: List<SlideItem>,
+        sections: List<PdfSectionItem>,
         outline: ScientificOutline?,
         docs: List<UploadedDocItem>
     ): QualityControlReport = withContext(Dispatchers.IO) {
         val deterministicIssues = mutableListOf<QualityIssue>()
-        slides.forEachIndexed { idx, s ->
+        sections.forEachIndexed { idx, s ->
             if (s.title.isBlank()) {
                 deterministicIssues += QualityIssue(
-                    slideIndex = idx,
+                    sectionIndex = idx,
                     severity = IssueSeverity.CRITICAL,
                     category = "Missing Title",
-                    message = "Slide ${idx + 1} has an empty title.",
-                    recommendation = "Add a descriptive scientific title.",
+                    message = "Section ${idx + 1} has an empty title.",
+                    recommendation = "Add a descriptive scientific heading.",
                     sourcePageRef = s.sourcePageRef
                 )
             }
-            if (s.bullets.size > 6 || s.bodyParagraph.length > 620) {
+            if (s.bullets.size > 7 || s.bodyParagraph.length > 950) {
                 deterministicIssues += QualityIssue(
-                    slideIndex = idx,
-                    severity = IssueSeverity.WARNING,
-                    category = "Text Overflow Risk",
-                    message = "Slide ${idx + 1} ('${s.title}') may be overcrowded (${s.bullets.size} bullets).",
-                    recommendation = "Split across two slides or tighten phrasing.",
+                    sectionIndex = idx,
+                    severity = IssueSeverity.SUGGESTION,
+                    category = "Dense Section",
+                    message = "Section ${idx + 1} ('${s.title}') is very dense (${s.bullets.size} bullets).",
+                    recommendation = "Consider splitting into two focused PDF sections for easier study.",
                     sourcePageRef = s.sourcePageRef
                 )
             }
-            if (idx > 0 && s.layoutType != SlideLayoutType.SUMMARY_TAKEAWAYS && s.layoutType != SlideLayoutType.GLOSSARY_REFERENCES && s.sourcePageRef.isBlank()) {
+            if (idx > 0 && s.layoutType != PdfSectionLayout.SUMMARY_TAKEAWAYS && s.layoutType != PdfSectionLayout.GLOSSARY_REFERENCES && s.sourcePageRef.isBlank()) {
                 deterministicIssues += QualityIssue(
-                    slideIndex = idx,
+                    sectionIndex = idx,
                     severity = IssueSeverity.SUGGESTION,
                     category = "Source Traceability",
-                    message = "Slide ${idx + 1} ('${s.title}') has no source page reference.",
+                    message = "Section ${idx + 1} ('${s.title}') has no source page reference.",
                     recommendation = "Attach the original textbook page number.",
                     sourcePageRef = ""
                 )
             }
             if (s.imagePath != null && s.imageCaption.isBlank()) {
                 deterministicIssues += QualityIssue(
-                    slideIndex = idx,
+                    sectionIndex = idx,
                     severity = IssueSeverity.WARNING,
                     category = "Missing Figure Caption",
-                    message = "Slide ${idx + 1} includes a visual figure without a scientific caption.",
+                    message = "Section ${idx + 1} includes a visual figure without a scientific caption.",
                     recommendation = "Add an explanatory caption.",
                     sourcePageRef = s.sourcePageRef
                 )
@@ -1703,9 +1726,9 @@ class ScientificAiEngine(
         }
 
         val promptText = buildString {
-            appendLine("Audit these generated academic slides against the source outline and documents.")
+            appendLine("Audit these generated academic PDF sections against the source outline and documents.")
             appendLine("Identify: omitted key scientific concepts, altered terminology, unsupported claims, or broken RTL/bilingual terms.")
-            appendLine("NEVER state the deck is scientifically verified; frame findings as assistive audit checks.")
+            appendLine("Use 0-based 'sectionIndex' for each issue.")
             appendLine("SOURCE SUMMARY: ${outline?.summary.orEmpty()}")
             val outlineDigest = outline?.sections.orEmpty().take(18).joinToString("\n") { s ->
                 "- ${s.title} [p.${s.pageRef}]: ${s.subtitle} | ${s.keyConcepts.take(4).joinToString("; ")}"
@@ -1719,8 +1742,8 @@ class ScientificAiEngine(
             if (textExcerpts.isNotBlank()) {
                 appendLine("SOURCE EXCERPT:\n$textExcerpts")
             }
-            appendLine("GENERATED SLIDES:")
-            slides.forEachIndexed { idx, s ->
+            appendLine("GENERATED PDF SECTIONS:")
+            sections.forEachIndexed { idx, s ->
                 appendLine("[$idx] ${s.title} (p.${s.sourcePageRef}): ${s.bullets.joinToString("; ")} ${s.bodyParagraph.take(300)}")
             }
         }
@@ -1734,16 +1757,16 @@ class ScientificAiEngine(
         val parsedAi = if (aiReport.isNotBlank()) AiSchemasAndParsers.parseQcJson(aiReport) else QualityControlReport()
         QualityControlReport(
             checkedAt = System.currentTimeMillis(),
-            summary = parsedAi.summary.ifBlank { "Checked ${slides.size} slides against source material." },
+            summary = parsedAi.summary.ifBlank { "Checked ${sections.size} PDF sections against source material." },
             issues = deterministicIssues + parsedAi.issues
         )
     }
 
     private fun saveBitmapToFiles(bitmap: Bitmap, prefix: String): String {
-        val file = File(imageOutputDir(), "${prefix}_${UUID.randomUUID().toString().take(8)}.png")
+        val file = File(imageOutputDir(), "${prefix}_${UUID.randomUUID().toString().take(8)}.jpg")
         try {
             FileOutputStream(file).use { fos ->
-                bitmap.compress(Bitmap.CompressFormat.PNG, 95, fos)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
             }
         } finally {
             bitmap.recycle()

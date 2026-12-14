@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [ProjectEntity::class, ExportRecordEntity::class],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 abstract class HiradiaDatabase : RoomDatabase() {
@@ -23,7 +23,10 @@ abstract class HiradiaDatabase : RoomDatabase() {
                     context.applicationContext,
                     HiradiaDatabase::class.java,
                     "hiradia_academic.db"
-                ).build().also { INSTANCE = it }
+                )
+                    .fallbackToDestructiveMigration(dropAllTables = true)
+                    .build()
+                    .also { INSTANCE = it }
             }
     }
 }

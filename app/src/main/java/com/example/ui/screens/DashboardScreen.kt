@@ -30,14 +30,15 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CloudUpload
+import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DownloadDone
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,6 +74,7 @@ import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
+import com.example.security.GeminiModelCatalog
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.BotanicalGreen700
 import com.example.ui.theme.BotanicalGreen900
@@ -89,7 +91,7 @@ fun DashboardScreen(
     exportHistory: List<ExportRecord>,
     readyApiKeysCount: Int = 0,
     totalApiKeysCount: Int = 0,
-    activeModelName: String = "gemini-3.5-flash-lite",
+    activeModelName: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
     onToggleLanguage: () -> Unit,
     onNewProject: () -> Unit,
     onPickDocuments: () -> Unit,
@@ -138,7 +140,6 @@ fun DashboardScreen(
                                     )
                                 )
                         )
-                        // Subtle geometric astronomical/botanical rings
                         Canvas(modifier = Modifier.matchParentSize()) {
                             val ringColor = AntiqueGold.copy(alpha = 0.14f)
                             val cx = size.width * 0.86f
@@ -203,7 +204,7 @@ fun DashboardScreen(
 
                             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = if (isFa) "آزمایشگاه هوشمند تدوین اسلاید و جزوه علمی" else "Academic Slide & Study-Note Atelier",
+                                    text = if (isFa) "آزمایشگاه هوشمند تدوین جزوه و PDF علمی" else "Academic Scientific PDF Atelier",
                                     style = MaterialTheme.typography.headlineSmall,
                                     color = Color.White
                                 )
@@ -214,7 +215,6 @@ fun DashboardScreen(
                                 )
                             }
 
-                            // Telemetry Strip inside Hero
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -230,8 +230,9 @@ fun DashboardScreen(
                                     mono = true
                                 )
                                 HeroStatChip(
-                                    icon = Icons.Rounded.Description,
-                                    text = if (isFa) "${recentProjects.size} پروژه" else "${recentProjects.size} projects"
+                                    icon = Icons.Rounded.Compress,
+                                    text = if (isFa) "فشرده‌سازی خودکار PDF" else "Auto PDF Compression",
+                                    accent = Color(0xFFE8D39A)
                                 )
                             }
 
@@ -266,7 +267,7 @@ fun DashboardScreen(
                 }
             }
 
-            // 2. Tactile Dashed Document Dropzone Portal
+            // 2. Tactile Dashed Document Dropzone Portal (PDF, DOCX, IMG)
             item {
                 val dashColor = MaterialTheme.colorScheme.secondary
                 Surface(
@@ -319,7 +320,7 @@ fun DashboardScreen(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 modifier = Modifier.padding(top = 2.dp)
                             ) {
-                                listOf("PDF", "DOCX", "PPTX", "IMG").forEach { fmt ->
+                                listOf("PDF", "DOCX", "IMG").forEach { fmt ->
                                     Surface(
                                         color = MaterialTheme.colorScheme.surfaceContainer,
                                         shape = RoundedCornerShape(8.dp)
@@ -355,7 +356,7 @@ fun DashboardScreen(
                         BentoActionTile(
                             icon = Icons.Rounded.Settings,
                             title = strings.navSettings,
-                            subtitle = if (isFa) "استخر کلید، مدل و سبک نگارش" else "Keys, Model & Styling",
+                            subtitle = if (isFa) "۷ مدل جمنای، کلیدها و فشرده‌سازی" else "7 Models, Keys & Compression",
                             tint = MaterialTheme.colorScheme.primary,
                             onClick = onNavigateSettings,
                             modifier = Modifier.weight(1f).testTag("quick_settings_card")
@@ -363,7 +364,7 @@ fun DashboardScreen(
                         BentoActionTile(
                             icon = Icons.Rounded.DownloadDone,
                             title = strings.exportHistoryTitle,
-                            subtitle = if (isFa) "${exportHistory.size} فایل ذخیره‌شده" else "${exportHistory.size} exported file(s)",
+                            subtitle = if (isFa) "${exportHistory.size} فایل PDF خروجی" else "${exportHistory.size} exported PDF(s)",
                             tint = MaterialTheme.colorScheme.secondary,
                             onClick = onNavigateExport,
                             modifier = Modifier.weight(1f).testTag("quick_exports_card")
@@ -371,9 +372,9 @@ fun DashboardScreen(
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                         BentoActionTile(
-                            icon = Icons.Rounded.Slideshow,
+                            icon = Icons.Rounded.PictureAsPdf,
                             title = strings.navStudio,
-                            subtitle = if (isFa) "پیش‌نمایش، چیدمان و تصویرسازی" else "Preview, Layout & Visuals",
+                            subtitle = if (isFa) "بخش‌های PDF، عکس وب و AI" else "PDF Sections, Web & AI Visuals",
                             tint = ScientificSuccess,
                             onClick = onNavigateStudio,
                             modifier = Modifier.weight(1f)
@@ -457,12 +458,12 @@ fun DashboardScreen(
             } else {
                 items(recentProjects, key = { it.id }) { proj ->
                     val statusLabel = when {
-                        proj.slides.isNotEmpty() -> if (isFa) "${proj.slides.size} اسلاید آماده" else "${proj.slides.size} slides ready"
+                        proj.sections.isNotEmpty() -> if (isFa) "${proj.sections.size} بخش PDF آماده" else "${proj.sections.size} PDF sections"
                         proj.outline != null -> if (isFa) "${proj.outline.sections.size} سرفصل" else "${proj.outline.sections.size} sections"
                         else -> if (isFa) "سند خام" else "Draft"
                     }
                     val statusColor = when {
-                        proj.slides.isNotEmpty() -> ScientificSuccess
+                        proj.sections.isNotEmpty() -> ScientificSuccess
                         proj.outline != null -> MaterialTheme.colorScheme.secondary
                         else -> MaterialTheme.colorScheme.onSurfaceVariant
                     }
@@ -485,7 +486,7 @@ fun DashboardScreen(
                                 shape = RoundedCornerShape(14.dp)
                             ) {
                                 Icon(
-                                    imageVector = if (proj.slides.isNotEmpty()) Icons.Rounded.Slideshow else Icons.Rounded.Description,
+                                    imageVector = if (proj.sections.isNotEmpty()) Icons.Rounded.PictureAsPdf else Icons.Rounded.Description,
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.padding(11.dp).size(22.dp)

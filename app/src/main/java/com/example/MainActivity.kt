@@ -11,8 +11,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
@@ -54,9 +57,9 @@ import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.LightMode
 import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Slideshow
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -99,14 +102,15 @@ import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
+import com.example.model.PdfDocumentLayoutMode
 import com.example.security.configureAppCheck
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.TaskStatusBanner
 import com.example.ui.screens.DashboardScreen
 import com.example.ui.screens.HelpScreen
+import com.example.ui.screens.PdfStudioScreen
 import com.example.ui.screens.QualityAndExportScreen
 import com.example.ui.screens.SettingsScreen
-import com.example.ui.screens.SlideStudioScreen
 import com.example.ui.screens.UploadAndOutlineScreen
 import com.example.ui.state.HiradiaViewModel
 import com.example.ui.theme.AntiqueGold
@@ -165,7 +169,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val currentProject by viewModel.currentProject.collectAsStateWithLifecycle()
     val recentProjects by viewModel.recentProjects.collectAsStateWithLifecycle()
     val exportHistory by viewModel.exportHistory.collectAsStateWithLifecycle()
-    val selectedSlideIndex by viewModel.selectedSlideIndex.collectAsStateWithLifecycle()
+    val selectedSectionIndex by viewModel.selectedSectionIndex.collectAsStateWithLifecycle()
     val taskState by viewModel.taskState.collectAsStateWithLifecycle()
     val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
     val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
@@ -173,7 +177,9 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val isTestingAllKeys by viewModel.isTestingAllKeys.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
     val canRedo by viewModel.canRedo.collectAsStateWithLifecycle()
-    val failedSlideSectionIds by viewModel.failedSlideSectionIds.collectAsStateWithLifecycle()
+    val failedPdfSectionIds by viewModel.failedPdfSectionIds.collectAsStateWithLifecycle()
+    val webImageResults by viewModel.webImageResults.collectAsStateWithLifecycle()
+    val isSearchingWebImages by viewModel.isSearchingWebImages.collectAsStateWithLifecycle()
 
     var pendingSaveRecord by remember { mutableStateOf<ExportRecord?>(null) }
 
@@ -212,7 +218,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     }
 
     val createDocLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("*/*")
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
     ) { targetUri ->
         val record = pendingSaveRecord
         if (targetUri != null && record != null) {
@@ -233,7 +239,6 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
             arrayOf(
                 "application/pdf",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                 "image/jpeg",
                 "image/png"
             )
@@ -257,7 +262,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
         listOf(
             NavDestination(HiradiaRoutes.DASHBOARD, Icons.Rounded.Home) { it.navDashboard },
             NavDestination(HiradiaRoutes.ANALYZE, Icons.Rounded.Description) { it.navAnalyze },
-            NavDestination(HiradiaRoutes.STUDIO, Icons.Rounded.Slideshow) { it.navStudio },
+            NavDestination(HiradiaRoutes.STUDIO, Icons.Rounded.PictureAsPdf) { it.navStudio },
             NavDestination(HiradiaRoutes.EXPORT, Icons.AutoMirrored.Rounded.FactCheck) { it.navExport },
             NavDestination(HiradiaRoutes.SETTINGS, Icons.Rounded.Settings) { it.navSettings }
         )
@@ -277,6 +282,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surface)
+                        .animateContentSize()
                         .windowInsetsPadding(
                             WindowInsets.statusBars
                                 .union(WindowInsets.displayCutout)
@@ -345,8 +351,10 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
+                    // Suppress duplicate floating banner when the top toolbar strip already shows active analysis
                     TaskStatusBanner(
                         taskState = taskState,
+                        suppressRunningBanner = analysisStatus.isRunning || analysisStatus.isPausedByUser,
                         onCancel = { viewModel.cancelActiveTask() },
                         onDismiss = { viewModel.clearTaskState() }
                     )
@@ -375,7 +383,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onOpenProject = { proj ->
                                         viewModel.openProject(proj)
                                         navigateTo(
-                                            if (proj.slides.isNotEmpty()) HiradiaRoutes.STUDIO else HiradiaRoutes.ANALYZE
+                                            if (proj.sections.isNotEmpty()) HiradiaRoutes.STUDIO else HiradiaRoutes.ANALYZE
                                         )
                                     },
                                     onDeleteProject = { viewModel.deleteProject(it) },
@@ -402,14 +410,14 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onUpdateSection = { viewModel.updateOutlineSection(it) },
                                     onAddSection = { viewModel.addOutlineSection() },
                                     onRemoveSection = { viewModel.removeOutlineSection(it) },
-                                    onGenerateDeck = {
-                                        viewModel.generateSlidesAndIllustrations {
+                                    onGeneratePdfSections = {
+                                        viewModel.generatePdfSectionsAndVisuals {
                                             navigateTo(HiradiaRoutes.STUDIO)
                                         }
                                     },
-                                    failedSlideSectionCount = failedSlideSectionIds.size,
+                                    failedSectionCount = failedPdfSectionIds.size,
                                     onRetryFailedSections = {
-                                        viewModel.retryFailedSlideSections {
+                                        viewModel.retryFailedPdfSections {
                                             navigateTo(HiradiaRoutes.STUDIO)
                                         }
                                     }
@@ -441,41 +449,46 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                 )
                             }
                             composable(HiradiaRoutes.STUDIO) {
-                                SlideStudioScreen(
+                                PdfStudioScreen(
                                     project = currentProject,
-                                    selectedSlideIndex = selectedSlideIndex,
+                                    selectedSectionIndex = selectedSectionIndex,
                                     uiLanguage = uiLanguage,
                                     canUndo = canUndo,
                                     canRedo = canRedo,
-                                    onSelectSlide = { viewModel.selectSlide(it) },
-                                    onUpdateSlide = { viewModel.updateSlide(it) },
-                                    onAddSlide = { viewModel.addBlankSlide() },
-                                    onDeleteSlide = { viewModel.deleteSlide(it) },
-                                    onMoveSlide = { idx, delta -> viewModel.moveSlide(idx, delta) },
-                                    onUndo = { viewModel.undoSlides() },
-                                    onRedo = { viewModel.redoSlides() },
-                                    onGenerateDeck = { viewModel.generateSlidesAndIllustrations() },
-                                    onRegenerateSlide = { idx, instr -> viewModel.regenerateSlide(idx, instr) },
-                                    onGenerateIllustration = { idx, prompt -> viewModel.generateIllustrationForSlide(idx, prompt) },
+                                    webImageResults = webImageResults,
+                                    isSearchingWebImages = isSearchingWebImages,
+                                    onSelectSection = { viewModel.selectSection(it) },
+                                    onUpdateSection = { viewModel.updateSection(it) },
+                                    onAddSection = { viewModel.addBlankSection() },
+                                    onDeleteSection = { viewModel.deleteSection(it) },
+                                    onMoveSection = { idx, delta -> viewModel.moveSection(idx, delta) },
+                                    onUndo = { viewModel.undoSections() },
+                                    onRedo = { viewModel.redoSections() },
+                                    onGeneratePdfSections = { viewModel.generatePdfSectionsAndVisuals() },
+                                    onRegenerateSection = { idx, instr -> viewModel.regenerateSection(idx, instr) },
+                                    onSearchWebImages = { q -> viewModel.searchWebImagesForSection(q) },
+                                    onApplyWebImage = { idx, cand -> viewModel.applyWebImageCandidateToSection(idx, cand) },
+                                    onGenerateIllustration = { idx, prompt -> viewModel.generateIllustrationForSection(idx, prompt) },
                                     onEnhanceDiagram = { idx -> viewModel.enhanceOriginalDiagram(idx) },
-                                    onUseOriginalImage = { idx -> viewModel.useOriginalImageForSlide(idx) },
-                                    failedSlideSectionCount = failedSlideSectionIds.size,
-                                    onRetryFailedSections = { viewModel.retryFailedSlideSections() }
+                                    onUseOriginalImage = { idx -> viewModel.useOriginalImageForSection(idx) },
+                                    failedSectionCount = failedPdfSectionIds.size,
+                                    onRetryFailedSections = { viewModel.retryFailedPdfSections() }
                                 )
                             }
                             composable(HiradiaRoutes.EXPORT) {
                                 QualityAndExportScreen(
                                     project = currentProject,
+                                    uiLanguage = uiLanguage,
                                     exportHistory = exportHistory,
                                     documentProcessor = viewModel.documentProcessor,
                                     onRunQualityControl = { viewModel.runQualityControl() },
-                                    onJumpToSlide = { idx ->
-                                        viewModel.selectSlide(idx)
+                                    onJumpToSection = { idx ->
+                                        viewModel.selectSection(idx)
                                         navigateTo(HiradiaRoutes.STUDIO)
                                     },
-                                    onExportPptx = { viewModel.exportPptx() },
-                                    onExportPresentationPdf = { viewModel.exportPdf(studyNotesMode = false) },
-                                    onExportStudyNotesPdf = { viewModel.exportPdf(studyNotesMode = true) },
+                                    onExportHandbookPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.EDITORIAL_HANDBOOK) },
+                                    onExportCompactPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.COMPACT_EXAM_NOTES) },
+                                    onExportIllustratedPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.ILLUSTRATED_REPORT) },
                                     onSaveRecordToDevice = { rec ->
                                         pendingSaveRecord = rec
                                         createDocLauncher.launch(rec.fileName)
@@ -543,7 +556,7 @@ private fun HiradiaEditorialTopBar(
                     if (ch in '0'..'9') ('۰' + (ch - '0')) else ch
                 }.joinToString("")
                 Text(
-                    text = if (isFa) "کارگاه علمی و طراحی اسلاید • نسخه $verFa" else "Academic Atelier • v${BuildConfig.VERSION_NAME}",
+                    text = if (isFa) "کارگاه هوشمند جزوه و PDF علمی • نسخه $verFa" else "Academic PDF Studio • v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
@@ -610,14 +623,14 @@ private fun AcademicPipelineStepper(
 ) {
     val hasDocs = project.documents.isNotEmpty()
     val hasOutline = project.outline?.sections?.isNotEmpty() == true
-    val hasSlides = project.slides.isNotEmpty()
+    val hasPdfSections = project.sections.isNotEmpty()
     val hasQc = project.qcReport != null
 
     val stages = listOf(
         Triple(HiradiaRoutes.DASHBOARD, if (isFa) "۱. شروع" else "1. Start", hasDocs),
         Triple(HiradiaRoutes.ANALYZE, if (isFa) "۲. ساختار" else "2. Outline", hasOutline),
-        Triple(HiradiaRoutes.STUDIO, if (isFa) "۳. استودیو" else "3. Studio", hasSlides),
-        Triple(HiradiaRoutes.EXPORT, if (isFa) "۴. خروجی" else "4. Export", hasQc)
+        Triple(HiradiaRoutes.STUDIO, if (isFa) "۳. کارگاه PDF" else "3. PDF Studio", hasPdfSections),
+        Triple(HiradiaRoutes.EXPORT, if (isFa) "۴. خروجی PDF" else "4. Export", hasQc)
     )
 
     Row(
@@ -757,22 +770,34 @@ private fun TopToolbarAnalysisProgressStrip(
     onResume: () -> Unit,
     onCancel: () -> Unit
 ) {
-    AnimatedVisibility(visible = status.isRunning || status.isPausedByUser) {
+    AnimatedVisibility(
+        visible = status.isRunning || status.isPausedByUser,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically()
+    ) {
         Surface(
             color = if (status.isPausedByUser) MaterialTheme.colorScheme.surfaceVariant
             else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable { onOpenAnalyze() }
                 .testTag("toolbar_live_progress_strip")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp)
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    // Isolated clickable area for navigating to outline/analysis so inner action buttons never clash
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onOpenAnalyze() }
+                            .padding(horizontal = 4.dp, vertical = 4.dp)
+                    ) {
                         Icon(
                             imageVector = when {
                                 status.isPausedRetrying -> Icons.Rounded.Autorenew

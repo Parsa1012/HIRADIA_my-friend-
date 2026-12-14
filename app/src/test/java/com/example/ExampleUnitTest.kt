@@ -4,27 +4,31 @@ import com.example.ai.AiCircuitBreaker
 import com.example.ai.AiEventLogger
 import com.example.ai.AiEventSeverity
 import com.example.ai.AiSchemasAndParsers
-import com.example.ai.AnalysisCheckpointStore
 import com.example.ai.CircuitBreakerOpenException
 import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
 import com.example.ai.ImageGenerationException
 import com.example.ai.InvalidRequestException
+import com.example.ai.PdfSectionCheckpointData
 import com.example.ai.RateLimitException
-import com.example.ai.SlideCheckpointData
 import com.example.ai.StaggeredRequestQueue
+import com.example.ai.WebImageFetcher
 import com.example.ai.sanitizeSensitiveMessage
+import com.example.export.PdfCompressor
 import com.example.model.DeckLanguage
 import com.example.model.HiradiaProject
+import com.example.model.ImageSourceType
+import com.example.model.ImageStrategy
 import com.example.model.IssueSeverity
 import com.example.model.OutlineSection
+import com.example.model.PdfCompressionLevel
+import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PdfSectionItem
+import com.example.model.PdfSectionLayout
 import com.example.model.PresentationStyle
-import com.example.model.ProjectJsonCodec
 import com.example.model.ProjectSettings
 import com.example.model.ScientificOutline
 import com.example.model.ScientificTerm
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
 import com.example.processing.DocumentProcessor
 import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyPoolManager
@@ -35,7 +39,6 @@ import com.example.security.KeySelectionMode
 import com.example.security.KeyVaultStorage
 import com.example.security.maskApiKey
 import kotlinx.coroutines.runBlocking
-import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -60,7 +63,7 @@ private class InMemoryVaultStorage : KeyVaultStorage {
 
 class ExampleUnitTest {
     @Test
-    fun domainModels_preserveBilingualScientificMetadata() {
+    fun domainModels_preserveBilingualScientificPdfMetadata() {
         val term = ScientificTerm(
             persian = "مریستم رأسی",
             english = "Apical Meristem",
@@ -70,7 +73,10 @@ class ExampleUnitTest {
         val project = HiradiaProject(
             title = "آناتومی گیاهی",
             settings = ProjectSettings(
+                pdfLayoutMode = PdfDocumentLayoutMode.EDITORIAL_HANDBOOK,
+                pdfCompressionLevel = PdfCompressionLevel.AUTO_BALANCED,
                 presentationStyle = PresentationStyle.BOTANICAL_GREEN,
+                imageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
                 deckLanguage = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH
             ),
             outline = ScientificOutline(
@@ -78,40 +84,52 @@ class ExampleUnitTest {
                 detectedDiscipline = "Botany",
                 terminology = listOf(term)
             ),
-            slides = listOf(
-                SlideItem(
+            sections = listOf(
+                PdfSectionItem(
                     index = 0,
-                    layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+                    layoutType = PdfSectionLayout.CONCEPT_EXPLANATION,
                     title = "ساختار مریستم",
                     bullets = listOf("تقسیم میتوزی فعال", "تولید بافت‌های اولیه"),
+                    webImageQuery = "plant apical meristem histology",
+                    imageSourceType = ImageSourceType.WEB_FETCHED,
+                    imageAttribution = "Wikimedia Commons (CC-BY-SA)",
                     sourcePageRef = "p. 14"
                 )
             )
         )
         assertEquals("آناتومی گیاهی", project.title)
         assertEquals(PresentationStyle.BOTANICAL_GREEN, project.settings.presentationStyle)
+        assertEquals(PdfDocumentLayoutMode.EDITORIAL_HANDBOOK, project.settings.pdfLayoutMode)
+        assertEquals(PdfCompressionLevel.AUTO_BALANCED, project.settings.pdfCompressionLevel)
         assertEquals("Apical Meristem", project.outline?.terminology?.first()?.english)
-        assertTrue(project.slides.first().sourcePageRef.contains("14"))
+        assertTrue(project.sections.first().sourcePageRef.contains("14"))
+        assertEquals(ImageSourceType.WEB_FETCHED, project.sections.first().imageSourceType)
         assertEquals(IssueSeverity.CRITICAL.name, "CRITICAL")
         assertTrue(DocumentProcessor.MAX_PDF_RENDER_PAGES >= 70)
     }
 
     @Test
-    fun modelCatalog_usesGemini35FlashLiteWithoutDeprecatedModels() {
+    fun modelCatalog_exposesSevenGeminiModelsAndNormalizesLegacyIds() {
+        assertEquals(7, GeminiModelCatalog.supportedTextModels.size)
         assertEquals("gemini-3.5-flash-lite", GeminiModelCatalog.DEFAULT_TEXT_MODEL)
         assertFalse(GeminiModelCatalog.supportedTextModels.any { it.id == "gemini-2.5-flash-lite" })
+        assertTrue(GeminiModelCatalog.supportedTextModels.any { it.id == "gemini-4-carbon" })
+
         val chain = GeminiModelCatalog.fallbackChainFor(GeminiModelCatalog.DEFAULT_TEXT_MODEL)
         assertEquals("gemini-3.5-flash-lite", chain.first())
+        assertEquals(7, chain.distinct().size)
         assertFalse(chain.contains("gemini-2.5-flash-lite"))
+
         assertEquals("gemini-3.5-flash-lite", GeminiModelCatalog.normalizeModel("gemini-2.5-flash-lite"))
+        assertEquals("gemini-3.8-flash", GeminiModelCatalog.normalizeModel("gemini-2.5-flash"))
+        assertEquals("gemini-3.1-pro-preview", GeminiModelCatalog.normalizeModel("gemini-2.5-pro"))
+
         assertEquals("gemini-2.5-flash-image", GeminiModelCatalog.IMAGE_PRIMARY_MODEL)
         assertEquals("gemini-3.1-flash-image-preview", GeminiModelCatalog.IMAGE_FALLBACK_MODEL)
         assertEquals(
             listOf(GeminiModelCatalog.IMAGE_PRIMARY_MODEL, GeminiModelCatalog.IMAGE_FALLBACK_MODEL),
             GeminiModelCatalog.supportedImageModels
         )
-        assertFalse(GeminiModelCatalog.supportedImageModels.contains("gemini-2.0-flash-exp-image-generation"))
-        assertFalse(GeminiModelCatalog.supportedImageModels.contains("gemini-2.5-flash-lite"))
 
         val badReq = InvalidRequestException("gemini-2.5-flash-image", "bad payload")
         assertFalse(badReq.shouldRotateKey)
@@ -137,10 +155,8 @@ class ExampleUnitTest {
         assertEquals(2, pool.currentSummary().readyCount)
         assertEquals("AIza••••2345", maskApiKey("AIzaSyExampleKeyOne12345"))
 
-        // Default config uses gemini-3.5-flash-lite & Priority Queue
         assertEquals("gemini-3.5-flash-lite", pool.executionConfig.value.primaryModel)
 
-        // Priority Queue always chooses priority 1 first until it enters cooldown
         pool.setKeySelectionMode(KeySelectionMode.PRIORITY_QUEUE)
         val p1 = pool.acquireKey()
         val p1Again = pool.acquireKey()
@@ -148,24 +164,20 @@ class ExampleUnitTest {
         assertEquals(1, p1!!.priority)
         assertEquals(p1.id, p1Again!!.id)
 
-        // Cool down Priority 1 -> Priority Queue automatically switches to Priority 2
         pool.markCooldown(p1.id, 30_000L, "HTTP 429 rate limit")
         val p2 = pool.acquireKey()
         assertNotNull(p2)
         assertEquals(2, p2!!.priority)
         assertNotEquals(p1.id, p2.id)
 
-        // Move Priority 2 up -> becomes Priority 1
         pool.moveKeyPriority(p2.id, -1)
         assertEquals(1, pool.keys.value.first { it.id == p2.id }.priority)
 
-        // Apply High Speed preset and select gemini-2.5-flash -> confirm config persistence
         pool.applyPreset(EnginePreset.HIGH_SPEED)
-        pool.setPrimaryModel("gemini-2.5-flash")
+        pool.setPrimaryModel("gemini-4-neon")
         assertEquals(KeySelectionMode.CONTROLLED_CONCURRENT, pool.executionConfig.value.keySelectionMode)
-        assertEquals("gemini-2.5-flash", pool.executionConfig.value.primaryModel)
+        assertEquals("gemini-4-neon", pool.executionConfig.value.primaryModel)
 
-        // Cool down remaining key -> no key available until clock advances
         pool.markCooldown(p2.id, 15_000L, "Timeout")
         assertNull(pool.acquireKey())
         assertEquals(15_000L, pool.earliestCooldownRemainingMs())
@@ -174,13 +186,12 @@ class ExampleUnitTest {
         val recovered = pool.acquireKey()
         assertNotNull(recovered)
 
-        // Mark invalid and confirm vault round-trip reloads keys + config cleanly
         pool.markInvalid(p1.id, "401 Unauthorized")
         assertEquals(ApiKeyStatus.INVALID, pool.keys.value.first { it.id == p1.id }.status)
 
         val reloaded = ApiKeyPoolManager(storage = vault, clockMs = { nowMs })
         assertEquals(2, reloaded.keys.value.size)
-        assertEquals("gemini-2.5-flash", reloaded.executionConfig.value.primaryModel)
+        assertEquals("gemini-4-neon", reloaded.executionConfig.value.primaryModel)
         assertEquals(KeySelectionMode.CONTROLLED_CONCURRENT, reloaded.executionConfig.value.keySelectionMode)
     }
 
@@ -195,7 +206,6 @@ class ExampleUnitTest {
         assertEquals(firstKeyId, pool.acquireKey()!!.id)
         val thirdPick = pool.acquireKey()!!
         assertEquals(firstKeyId, thirdPick.id)
-        // After 3 requests in the same minute, key 1 must be marked QUOTA_EXHAUSTED and skipped
         assertEquals(ApiKeyStatus.QUOTA_EXHAUSTED, thirdPick.status)
         assertEquals(100, thirdPick.quotaUsagePercent(nowMs))
 
@@ -203,7 +213,6 @@ class ExampleUnitTest {
         assertNotEquals(firstKeyId, rotatedPick.id)
         assertEquals(1, pool.currentSummary(nowMs).quotaExhaustedCount)
 
-        // Advance past 60s window -> saturated key recovers automatically
         nowMs += 61_000L
         val recoveredFirst = pool.acquireKey()!!
         assertEquals(firstKeyId, recoveredFirst.id)
@@ -240,7 +249,6 @@ class ExampleUnitTest {
         }
         assertTrue(threwOpen)
 
-        // Advance clock past openDurationMs -> enters HALF_OPEN then closes on success
         nowMs += 11_000L
         cb.beforeRequest()
         assertEquals(CircuitState.HALF_OPEN, cb.snapshot.value.state)
@@ -272,7 +280,6 @@ class ExampleUnitTest {
         assertEquals(800L, w3)
         assertEquals(listOf(800L, 800L), sleeps)
 
-        // Concurrent arrivals at identical timestamp get staggered 0ms, 800ms, 1600ms
         val burstSleeps = mutableListOf<Long>()
         val burstQueue = StaggeredRequestQueue(
             clockMs = { 20_000L },
@@ -310,7 +317,6 @@ class ExampleUnitTest {
         assertEquals(0, released.inFlightCount)
         assertEquals(ApiKeyStatus.READY, released.status)
 
-        // Priority Queue with preferIdleKeys=true also spills concurrent workers to idle key #2
         pool.releaseAllInFlight()
         pool.setKeySelectionMode(KeySelectionMode.PRIORITY_QUEUE)
         val firstPrio = pool.acquireKey(preferIdleKeys = true)!!
@@ -329,7 +335,7 @@ class ExampleUnitTest {
                     "GARBAGE_ROW",
                     "V2\tzz\tnot_hex\tdeadbeef\t1\t99",
                     "V2\t6b31\t4b31\t41497a61537956616c69644b6579313233343536\t1\t1",
-                    "V2\t6b32\t4b32\t41497a61537956616c69644b6579313233343536\t1\t2" // duplicate key hex
+                    "V2\t6b32\t4b32\t41497a61537956616c69644b6579313233343536\t1\t2"
                 ).joinToString("\n")
             )
         }
@@ -374,7 +380,7 @@ class ExampleUnitTest {
                     pageRef = "1",
                     keyConcepts = listOf("لایه تونیکا")
                 ),
-                OutlineSection(title = "میتوز") // fragmented glossary stub
+                OutlineSection(title = "میتوز")
             ),
             terminology = listOf(term)
         )
@@ -413,50 +419,49 @@ class ExampleUnitTest {
         pool.addKeysDetailed(
             rawInput = "AIzaSyCustomChainOne123456",
             customLabel = "KeyA",
-            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-2.5-flash", "gemini-2.5-pro")
+            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-4-neon")
         )
         pool.addKeysDetailed(
             rawInput = "AIzaSyCustomChainTwo654321",
             customLabel = "KeyB",
-            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash")
+            modelPriorityChain = listOf("gemini-3.5-flash-lite", "gemini-4-carbon", "gemini-3.8-flash")
         )
 
         val keyA = pool.keys.value.first { it.label == "KeyA" }
         val keyB = pool.keys.value.first { it.label == "KeyB" }
 
-        // Promote gemini-2.5-flash on KeyA only; KeyB chain must remain untouched
-        pool.moveKeyModelPriority(keyA.id, "gemini-2.5-flash", -1)
+        pool.moveKeyModelPriority(keyA.id, "gemini-3.8-flash", -1)
         val updatedA = pool.keys.value.first { it.id == keyA.id }
         val unchangedB = pool.keys.value.first { it.id == keyB.id }
-        assertEquals("gemini-2.5-flash", updatedA.effectiveModelChain().first())
+        assertEquals("gemini-3.8-flash", updatedA.effectiveModelChain().first())
         assertEquals("gemini-3.5-flash-lite", unchangedB.effectiveModelChain().first())
 
-        // Acquire KeyA + gemini-2.5-flash, then fail that model on KeyA
         pool.setKeySelectionMode(KeySelectionMode.PRIORITY_QUEUE)
         val acquired1 = pool.acquireKeyAndModel(preferIdleKeys = false)!!
         assertEquals(keyA.id, acquired1.first.id)
-        assertEquals("gemini-2.5-flash", acquired1.second)
+        assertEquals("gemini-3.8-flash", acquired1.second)
 
         val hasFallback = pool.markModelFailure(
             id = keyA.id,
-            modelName = "gemini-2.5-flash",
+            modelName = "gemini-3.8-flash",
             cooldownMs = 25_000L,
             reason = "429 Model quota",
             isQuotaLimit = false
         )
         assertTrue(hasFallback)
 
-        // KeyA switches to its next model while staying READY; KeyB remains clean on gemini-2.5-flash
         val afterFailA = pool.keys.value.first { it.id == keyA.id }
         val afterFailB = pool.keys.value.first { it.id == keyB.id }
         assertEquals(ApiKeyStatus.READY, afterFailA.status)
         assertEquals("gemini-3.5-flash-lite", afterFailA.nextAvailableModel(nowMs = nowMs))
-        assertEquals(0L, afterFailB.remainingModelCooldownSec("gemini-2.5-flash", nowMs))
+        assertEquals(0L, afterFailB.remainingModelCooldownSec("gemini-3.8-flash", nowMs))
 
-        // Vault reload preserves per-key chains
         val reloaded = ApiKeyPoolManager(storage = vault, clockMs = { nowMs })
         val reloadedA = reloaded.keys.value.first { it.label == "KeyA" }
-        assertEquals(listOf("gemini-2.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"), reloadedA.modelPriorityChain)
+        assertEquals(
+            listOf("gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-neon"),
+            reloadedA.modelPriorityChain.take(3)
+        )
     }
 
     @Test
@@ -480,7 +485,18 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun scientificFormulasAndSlideModel_formatCleanUnicodeNotation() {
+    fun webQuerySanitizationAndPdfCompressionSavings_workDeterministically() {
+        assertEquals(
+            "Plant cell chloroplast diagram",
+            WebImageFetcher.sanitizeSearchQuery("  Plant\ncell: chloroplast; [diagram]!! ")
+        )
+        assertEquals(50, PdfCompressor.computeSavedPercent(1_000_000L, 500_000L))
+        assertEquals(0, PdfCompressor.computeSavedPercent(500_000L, 600_000L))
+        assertEquals(95, PdfCompressor.computeSavedPercent(1_000_000L, 1_000L))
+    }
+
+    @Test
+    fun scientificFormulasAndPdfSectionModel_formatCleanUnicodeNotation() {
         val formatted = AiSchemasAndParsers.formatScientificNotation(
             "\$\\Delta G = \\Delta H - T \\cdot \\Delta S\$, H_{2}O \\rightarrow H^{+} + OH^{-}, \\frac{a}{b}"
         )
@@ -491,18 +507,18 @@ class ExampleUnitTest {
         assertTrue(formatted.contains("H⁺"))
         assertTrue(formatted.contains("(a)/(b)"))
 
-        val slide = SlideItem(
+        val section = PdfSectionItem(
             index = 0,
-            layoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+            layoutType = PdfSectionLayout.CONCEPT_EXPLANATION,
             title = "ترمودینامیک زیستی",
             formulas = listOf("ΔG = ΔH - T·ΔS", "H₂O ⇌ H⁺ + OH⁻"),
             bullets = listOf("پایداری واکنش خودبه‌خودی")
         )
-        val ckpt = SlideCheckpointData(
+        val ckpt = PdfSectionCheckpointData(
             projectId = "proj-ckpt-1",
             signature = "sig-123",
             totalBatches = 2,
-            completedBatches = mapOf(0 to listOf(slide))
+            completedBatches = mapOf(0 to listOf(section))
         )
         assertEquals(listOf("ΔG = ΔH - T·ΔS", "H₂O ⇌ H⁺ + OH⁻"), ckpt.completedBatches[0]?.first()?.formulas)
         assertEquals(2, ckpt.totalBatches)

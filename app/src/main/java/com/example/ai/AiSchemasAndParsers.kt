@@ -2,12 +2,12 @@ package com.example.ai
 
 import com.example.model.IssueSeverity
 import com.example.model.OutlineSection
+import com.example.model.PdfSectionItem
+import com.example.model.PdfSectionLayout
 import com.example.model.QualityControlReport
 import com.example.model.QualityIssue
 import com.example.model.ScientificOutline
 import com.example.model.ScientificTerm
-import com.example.model.SlideItem
-import com.example.model.SlideLayoutType
 import com.google.firebase.ai.type.Schema
 import org.json.JSONArray
 import org.json.JSONObject
@@ -52,15 +52,15 @@ object AiSchemasAndParsers {
         )
     }
 
-    val deckSchema: Schema by lazy {
+    val pdfSectionsSchema: Schema by lazy {
         Schema.obj(
             properties = mapOf(
-                "slides" to Schema.array(
+                "sections" to Schema.array(
                     Schema.obj(
                         properties = mapOf(
                             "layoutType" to Schema.enumeration(
-                                values = SlideLayoutType.entries.map { it.name },
-                                description = "Best academic slide layout"
+                                values = PdfSectionLayout.entries.map { it.name },
+                                description = "Best PDF academic section layout"
                             ),
                             "title" to Schema.string(),
                             "subtitle" to Schema.string(),
@@ -71,9 +71,10 @@ object AiSchemasAndParsers {
                             "tableHeaders" to Schema.array(Schema.string()),
                             "tableRows" to Schema.array(Schema.array(Schema.string())),
                             "sourcePageRef" to Schema.string(),
-                            "imagePrompt" to Schema.string("Accurate scientific illustration description if needed, else empty"),
+                            "webImageQuery" to Schema.string("Specific English Wikimedia/Wikipedia scientific search query (2-5 keywords, e.g. 'chloroplast ultrastructure diagram') when a real photograph/diagram helps, else empty"),
+                            "imagePrompt" to Schema.string("Accurate scientific AI illustration description if needed, else empty"),
                             "imageCaption" to Schema.string(),
-                            "speakerNotes" to Schema.string(),
+                            "studyNotes" to Schema.string("Exam tips, deeper academic context, or common misconceptions"),
                             "bilingualTerms" to Schema.array(
                                 Schema.obj(
                                     properties = mapOf(
@@ -91,10 +92,10 @@ object AiSchemasAndParsers {
         )
     }
 
-    val singleSlideSchema: Schema by lazy {
+    val singlePdfSectionSchema: Schema by lazy {
         Schema.obj(
             properties = mapOf(
-                "layoutType" to Schema.enumeration(values = SlideLayoutType.entries.map { it.name }),
+                "layoutType" to Schema.enumeration(values = PdfSectionLayout.entries.map { it.name }),
                 "title" to Schema.string(),
                 "subtitle" to Schema.string(),
                 "bullets" to Schema.array(Schema.string()),
@@ -104,9 +105,10 @@ object AiSchemasAndParsers {
                 "tableHeaders" to Schema.array(Schema.string()),
                 "tableRows" to Schema.array(Schema.array(Schema.string())),
                 "sourcePageRef" to Schema.string(),
+                "webImageQuery" to Schema.string(),
                 "imagePrompt" to Schema.string(),
                 "imageCaption" to Schema.string(),
-                "speakerNotes" to Schema.string()
+                "studyNotes" to Schema.string()
             )
         )
     }
@@ -118,7 +120,7 @@ object AiSchemasAndParsers {
                 "issues" to Schema.array(
                     Schema.obj(
                         properties = mapOf(
-                            "slideIndex" to Schema.integer("0-based slide index"),
+                            "sectionIndex" to Schema.integer("0-based PDF section index"),
                             "severity" to Schema.enumeration(listOf("CRITICAL", "WARNING", "SUGGESTION")),
                             "category" to Schema.string(),
                             "message" to Schema.string(),
@@ -158,17 +160,17 @@ object AiSchemasAndParsers {
         })
     }
 
-    fun restDeckSchema(): JSONObject = JSONObject().apply {
+    fun restPdfSectionsSchema(): JSONObject = JSONObject().apply {
         put("type", "OBJECT")
         put("properties", JSONObject().apply {
-            put("slides", JSONObject().put("type", "ARRAY").put("items", restSingleSlideSchema()))
+            put("sections", JSONObject().put("type", "ARRAY").put("items", restSinglePdfSectionSchema()))
         })
     }
 
-    fun restSingleSlideSchema(): JSONObject = JSONObject().apply {
+    fun restSinglePdfSectionSchema(): JSONObject = JSONObject().apply {
         put("type", "OBJECT")
         put("properties", JSONObject().apply {
-            put("layoutType", JSONObject().put("type", "STRING").put("enum", JSONArray(SlideLayoutType.entries.map { it.name })))
+            put("layoutType", JSONObject().put("type", "STRING").put("enum", JSONArray(PdfSectionLayout.entries.map { it.name })))
             put("title", strProp())
             put("subtitle", strProp())
             put("bullets", strArrayProp())
@@ -178,9 +180,10 @@ object AiSchemasAndParsers {
             put("tableHeaders", strArrayProp())
             put("tableRows", JSONObject().put("type", "ARRAY").put("items", strArrayProp()))
             put("sourcePageRef", strProp())
+            put("webImageQuery", strProp())
             put("imagePrompt", strProp())
             put("imageCaption", strProp())
-            put("speakerNotes", strProp())
+            put("studyNotes", strProp())
             put("bilingualTerms", JSONObject().put("type", "ARRAY").put("items", termRestObj()))
         })
     }
@@ -192,7 +195,7 @@ object AiSchemasAndParsers {
             put("issues", JSONObject().put("type", "ARRAY").put("items", JSONObject().apply {
                 put("type", "OBJECT")
                 put("properties", JSONObject().apply {
-                    put("slideIndex", JSONObject().put("type", "INTEGER"))
+                    put("sectionIndex", JSONObject().put("type", "INTEGER"))
                     put("severity", JSONObject().put("type", "STRING").put("enum", JSONArray(listOf("CRITICAL", "WARNING", "SUGGESTION"))))
                     put("category", strProp())
                     put("message", strProp())
@@ -215,15 +218,10 @@ object AiSchemasAndParsers {
         })
     }
 
-    /**
-     * Deterministically extracts and repairs wrapped, slightly malformed, or token-truncated JSON
-     * returned by LLMs before invoking org.json parsers.
-     */
     fun extractAndRepairJsonObject(raw: String, arrayFallbackKey: String? = null): JSONObject {
         val cleaned = stripMarkdownAndPreamble(raw)
         if (cleaned.isBlank()) return JSONObject()
 
-        // Fast path if already valid
         runCatching {
             return if (cleaned.startsWith("[")) {
                 val arr = JSONArray(cleaned)
@@ -233,7 +231,6 @@ object AiSchemasAndParsers {
             }
         }
 
-        // Repair trailing commas and incomplete truncated tails
         val repaired = repairTruncatedJson(removeTrailingCommas(cleaned))
         return runCatching {
             if (repaired.startsWith("[")) {
@@ -243,7 +240,6 @@ object AiSchemasAndParsers {
                 JSONObject(repaired)
             }
         }.getOrElse {
-            // Last-resort object salvage: if arrayFallbackKey is present, salvage individual array objects
             if (arrayFallbackKey != null) {
                 val salvagedArr = salvageArrayObjects(cleaned)
                 if (salvagedArr.length() > 0) {
@@ -256,7 +252,6 @@ object AiSchemasAndParsers {
 
     private fun stripMarkdownAndPreamble(raw: String): String {
         var text = raw.trim()
-        // Extract fenced block if present
         val fenceRegex = Regex("```(?:json)?\\s*([\\s\\S]*?)```", RegexOption.IGNORE_CASE)
         val fenceMatch = fenceRegex.find(text)
         if (fenceMatch != null) {
@@ -390,7 +385,6 @@ object AiSchemasAndParsers {
 
         if (stack.isEmpty() && !inString) return input
 
-        // Trim back to the last complete element/comma if truncated inside a property
         val trimmed = buildString {
             var base = input
             if (inString || base.trimEnd().endsWith(":")) {
@@ -402,7 +396,6 @@ object AiSchemasAndParsers {
             append(base)
         }
 
-        // Recompute open brackets cleanly on trimmed base
         val openStack = ArrayDeque<Char>()
         var sInStr = false
         var sEsc = false
@@ -598,10 +591,6 @@ object AiSchemasAndParsers {
         )
     }
 
-    /**
-     * Merges duplicate/overlapping sections by normalized heading, merges contiguous weak glossary stubs,
-     * and preserves coherent academic structure.
-     */
     private fun consolidateSections(
         sections: List<OutlineSection>,
         terminology: List<ScientificTerm>
@@ -627,7 +616,6 @@ object AiSchemasAndParsers {
                     uncertaintyNote = listOf(existing.uncertaintyNote, sec.uncertaintyNote).filter { it.isNotBlank() }.distinct().joinToString(" • ")
                 )
             } else {
-                // Drop pure glossary-like stub if it is an exact single-term match with minimal structure and we already have richer sections
                 val isGlossaryStub = sections.size > 3 &&
                     sec.title.trim().lowercase() in termTitles &&
                     sec.keyConcepts.size <= 1 &&
@@ -655,41 +643,41 @@ object AiSchemasAndParsers {
         return parts.joinToString(", ").take(40)
     }
 
-    fun parseDeckJson(raw: String): List<SlideItem> {
-        val root = extractAndRepairJsonObject(raw, arrayFallbackKey = "slides")
-        val arr = root.optJSONArray("slides") ?: JSONArray()
+    fun parsePdfSectionsJson(raw: String): List<PdfSectionItem> {
+        val root = extractAndRepairJsonObject(raw, arrayFallbackKey = "sections")
+        val arr = root.optJSONArray("sections") ?: root.optJSONArray("slides") ?: JSONArray()
         return (0 until arr.length()).mapNotNull { idx ->
             val obj = arr.optJSONObject(idx) ?: return@mapNotNull null
-            val slide = parseSingleSlideObject(obj, idx)
-            val hasContent = slide.title.isNotBlank() ||
-                slide.bullets.isNotEmpty() ||
-                slide.bodyParagraph.isNotBlank() ||
-                slide.formulas.isNotEmpty() ||
-                slide.processSteps.isNotEmpty() ||
-                slide.tableRows.isNotEmpty()
-            if (hasContent) slide else null
+            val section = parseSinglePdfSectionObject(obj, idx)
+            val hasContent = section.title.isNotBlank() ||
+                section.bullets.isNotEmpty() ||
+                section.bodyParagraph.isNotBlank() ||
+                section.formulas.isNotEmpty() ||
+                section.processSteps.isNotEmpty() ||
+                section.tableRows.isNotEmpty()
+            if (hasContent) section else null
         }.mapIndexed { idx, s -> s.copy(index = idx) }
     }
 
-    fun serializeSlideListJson(slides: List<SlideItem>): JSONObject = JSONObject().apply {
-        put("slides", JSONArray().apply {
-            slides.forEach { sl ->
+    fun serializePdfSectionListJson(sections: List<PdfSectionItem>): JSONObject = JSONObject().apply {
+        put("sections", JSONArray().apply {
+            sections.forEach { sec ->
                 put(JSONObject().apply {
-                    put("id", sl.id)
-                    put("index", sl.index)
-                    put("layoutType", sl.layoutType.name)
-                    put("title", sl.title)
-                    put("subtitle", sl.subtitle)
-                    put("bullets", JSONArray(sl.bullets))
-                    put("bodyParagraph", sl.bodyParagraph)
-                    put("formulas", JSONArray(sl.formulas))
-                    put("processSteps", JSONArray(sl.processSteps))
-                    put("tableHeaders", JSONArray(sl.tableHeaders))
+                    put("id", sec.id)
+                    put("index", sec.index)
+                    put("layoutType", sec.layoutType.name)
+                    put("title", sec.title)
+                    put("subtitle", sec.subtitle)
+                    put("bullets", JSONArray(sec.bullets))
+                    put("bodyParagraph", sec.bodyParagraph)
+                    put("formulas", JSONArray(sec.formulas))
+                    put("processSteps", JSONArray(sec.processSteps))
+                    put("tableHeaders", JSONArray(sec.tableHeaders))
                     put("tableRows", JSONArray().apply {
-                        sl.tableRows.forEach { row -> put(JSONArray(row)) }
+                        sec.tableRows.forEach { row -> put(JSONArray(row)) }
                     })
                     put("bilingualTerms", JSONArray().apply {
-                        sl.bilingualTerms.forEach { t ->
+                        sec.bilingualTerms.forEach { t ->
                             put(JSONObject().apply {
                                 put("persian", t.persian)
                                 put("english", t.english)
@@ -698,29 +686,30 @@ object AiSchemasAndParsers {
                             })
                         }
                     })
-                    put("sourcePageRef", sl.sourcePageRef)
-                    put("imagePrompt", sl.imagePrompt)
-                    put("imageCaption", sl.imageCaption)
-                    put("speakerNotes", sl.speakerNotes)
+                    put("sourcePageRef", sec.sourcePageRef)
+                    put("webImageQuery", sec.webImageQuery)
+                    put("imagePrompt", sec.imagePrompt)
+                    put("imageCaption", sec.imageCaption)
+                    put("studyNotes", sec.studyNotes)
                 })
             }
         })
     }
 
-    fun parseSingleSlideObject(obj: JSONObject, idx: Int): SlideItem {
+    fun parseSinglePdfSectionObject(obj: JSONObject, idx: Int): PdfSectionItem {
         val rawLayout = obj.optString("layoutType").trim().uppercase().replace(' ', '_')
         val layout = runCatching {
-            SlideLayoutType.valueOf(rawLayout)
+            PdfSectionLayout.valueOf(rawLayout)
         }.getOrElse {
             when {
-                "COVER" in rawLayout || "TITLE" in rawLayout -> SlideLayoutType.TITLE_COVER
-                "OBJECTIVE" in rawLayout -> SlideLayoutType.OBJECTIVES
-                "PROCESS" in rawLayout || "STEP" in rawLayout -> SlideLayoutType.PROCESS_STEPS
-                "TABLE" in rawLayout || "COMPAR" in rawLayout -> SlideLayoutType.COMPARISON_TABLE
-                "DIAGRAM" in rawLayout || "IMAGE" in rawLayout -> SlideLayoutType.DIAGRAM_FOCUS
-                "SUMMARY" in rawLayout || "TAKEAWAY" in rawLayout -> SlideLayoutType.SUMMARY_TAKEAWAYS
-                "GLOSSARY" in rawLayout || "REFER" in rawLayout -> SlideLayoutType.GLOSSARY_REFERENCES
-                else -> SlideLayoutType.CONCEPT_EXPLANATION
+                "COVER" in rawLayout || "TITLE" in rawLayout -> PdfSectionLayout.TITLE_COVER
+                "OBJECTIVE" in rawLayout -> PdfSectionLayout.OBJECTIVES
+                "PROCESS" in rawLayout || "STEP" in rawLayout -> PdfSectionLayout.PROCESS_STEPS
+                "TABLE" in rawLayout || "COMPAR" in rawLayout -> PdfSectionLayout.COMPARISON_TABLE
+                "DIAGRAM" in rawLayout || "IMAGE" in rawLayout || "FIGURE" in rawLayout -> PdfSectionLayout.DIAGRAM_FOCUS
+                "SUMMARY" in rawLayout || "TAKEAWAY" in rawLayout -> PdfSectionLayout.SUMMARY_TAKEAWAYS
+                "GLOSSARY" in rawLayout || "REFER" in rawLayout -> PdfSectionLayout.GLOSSARY_REFERENCES
+                else -> PdfSectionLayout.CONCEPT_EXPLANATION
             }
         }
 
@@ -734,7 +723,7 @@ object AiSchemasAndParsers {
             .map(::formatScientificNotation)
             .distinct()
 
-        return SlideItem(
+        return PdfSectionItem(
             id = obj.optString("id").takeIf { it.isNotBlank() } ?: java.util.UUID.randomUUID().toString(),
             index = idx,
             layoutType = layout,
@@ -748,9 +737,12 @@ object AiSchemasAndParsers {
             tableRows = rows,
             bilingualTerms = parseTerms(obj.optJSONArray("bilingualTerms")),
             sourcePageRef = cleanAcademicText(obj.optString("sourcePageRef")),
+            webImageQuery = cleanAcademicText(obj.optString("webImageQuery")),
             imagePrompt = cleanAcademicText(obj.optString("imagePrompt")),
             imageCaption = cleanAcademicText(obj.optString("imageCaption")),
-            speakerNotes = formatScientificNotation(cleanAcademicText(obj.optString("speakerNotes")))
+            studyNotes = formatScientificNotation(
+                cleanAcademicText(obj.optString("studyNotes").ifBlank { obj.optString("speakerNotes") })
+            )
         )
     }
 
@@ -761,8 +753,9 @@ object AiSchemasAndParsers {
             val it = arr.optJSONObject(i) ?: return@mapNotNull null
             val sev = runCatching { IssueSeverity.valueOf(it.optString("severity").trim().uppercase()) }
                 .getOrDefault(IssueSeverity.WARNING)
+            val secIdx = if (it.has("sectionIndex")) it.optInt("sectionIndex", 0) else it.optInt("slideIndex", 0)
             QualityIssue(
-                slideIndex = it.optInt("slideIndex", 0).coerceAtLeast(0),
+                sectionIndex = secIdx.coerceAtLeast(0),
                 severity = sev,
                 category = cleanAcademicText(it.optString("category")),
                 message = cleanAcademicText(it.optString("message")),
@@ -793,10 +786,6 @@ object AiSchemasAndParsers {
         }
     }
 
-    /**
-     * Converts raw LaTeX/ASCII scientific notation returned by models or PDF extractors
-     * into readable Unicode math & chemical notation suitable for Compose Canvas, PDF, and PPTX.
-     */
     fun formatScientificNotation(raw: String): String {
         if (raw.isBlank()) return ""
         var text = raw.trim()
@@ -806,10 +795,7 @@ object AiSchemasAndParsers {
             .replace("\\[", "")
             .replace("\\]", "")
 
-        // Remove inline math dollar delimiters only around formulas cleanly
         text = text.replace(Regex("\\$([^$]{1,160})\\$"), "$1")
-
-        // Convert \frac{a}{b} -> (a)/(b)
         text = text.replace(Regex("\\\\d?frac\\{([^{}]+)\\}\\{([^{}]+)\\}"), "($1)/($2)")
         text = text.replace(Regex("\\\\sqrt\\{([^{}]+)\\}"), "√($1)")
         text = text.replace(Regex("\\\\text\\{([^{}]+)\\}"), "$1")
@@ -837,7 +823,6 @@ object AiSchemasAndParsers {
             text = text.replace(src, dst)
         }
 
-        // Convert ^{...} and _{...} or ^2, _2 into Unicode superscripts/subscripts where supported
         text = text.replace(Regex("\\^\\{([0-9+\\-]+)\\}")) { m -> toSuperscript(m.groupValues[1]) }
         text = text.replace(Regex("_\\{([0-9+\\-]+)\\}")) { m -> toSubscript(m.groupValues[1]) }
         text = text.replace(Regex("\\^([0-9])(?=[^0-9A-Za-z]|$)")) { m -> toSuperscript(m.groupValues[1]) }

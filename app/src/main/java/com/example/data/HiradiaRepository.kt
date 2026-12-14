@@ -61,6 +61,8 @@ class HiradiaRepository(
                 filePath = e.filePath,
                 fileName = e.fileName,
                 fileSizeBytes = e.fileSizeBytes,
+                originalSizeBytes = e.originalSizeBytes,
+                compressionSavedPercent = e.compressionSavedPercent,
                 createdAt = e.createdAt
             )
         }
@@ -74,7 +76,7 @@ class HiradiaRepository(
                 id = updated.id,
                 title = updated.title,
                 discipline = updated.outline?.detectedDiscipline.orEmpty(),
-                slideCount = updated.slides.size,
+                sectionCount = updated.sections.size,
                 documentCount = updated.documents.size,
                 updatedAt = updated.updatedAt,
                 payloadJson = json
@@ -102,6 +104,8 @@ class HiradiaRepository(
                 filePath = record.filePath,
                 fileName = record.fileName,
                 fileSizeBytes = record.fileSizeBytes,
+                originalSizeBytes = record.originalSizeBytes,
+                compressionSavedPercent = record.compressionSavedPercent,
                 createdAt = record.createdAt
             )
         )

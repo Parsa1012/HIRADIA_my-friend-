@@ -7,14 +7,63 @@ import java.util.UUID
 enum class DocFormat(val ext: String, val label: String) {
     PDF("pdf", "PDF"),
     DOCX("docx", "DOCX"),
-    PPTX("pptx", "PPTX"),
     IMAGE("img", "IMAGE")
 }
 
-enum class OutputFormat(val titleFa: String, val titleEn: String) {
-    PPTX_ONLY("فقط پاورپوینت (PPTX)", "PowerPoint Only (PPTX)"),
-    PDF_ONLY("فقط پی‌دی‌اف (PDF)", "PDF Only"),
-    BOTH("هر دو (PPTX و PDF)", "Both PPTX & PDF")
+enum class PdfDocumentLayoutMode(
+    val titleFa: String,
+    val titleEn: String,
+    val subtitleFa: String,
+    val subtitleEn: String
+) {
+    EDITORIAL_HANDBOOK(
+        titleFa = "جزوه آکادمیک و منسجم",
+        titleEn = "Editorial Handbook",
+        subtitleFa = "چیدمان استاندارد A4 با تیترهای سلسله‌مراتبی، نکات کلیدی، جداول و تصاویر علمی",
+        subtitleEn = "Structured A4 academic layout with headings, key points, tables, and figures"
+    ),
+    COMPACT_EXAM_NOTES(
+        titleFa = "خلاصه نکته‌محور و فشرده",
+        titleEn = "Compact Exam Notes",
+        subtitleFa = "تراکم بیشتر نکات امتحانی و فرمول‌ها در هر صفحه A4 برای مرور سریع",
+        subtitleEn = "High-yield A4 typography packing formulas, definitions, and takeaways efficiently"
+    ),
+    ILLUSTRATED_REPORT(
+        titleFa = "گزارش مصور علمی",
+        titleEn = "Illustrated Scientific Report",
+        subtitleFa = "تمرکز ویژه بر تصاویر علمی وب، دیاگرام‌های هوش مصنوعی و زیرنویس‌های تحلیلی",
+        subtitleEn = "Figure-forward dossier highlighting web/AI scientific visuals and captions"
+    )
+}
+
+enum class PdfCompressionLevel(
+    val titleFa: String,
+    val titleEn: String,
+    val maxImageDim: Int,
+    val jpegQuality: Int,
+    val targetMaxKbPerPage: Int
+) {
+    AUTO_BALANCED(
+        titleFa = "فشرده‌سازی خودکار و متعادل",
+        titleEn = "Auto Balanced Compression",
+        maxImageDim = 1280,
+        jpegQuality = 78,
+        targetMaxKbPerPage = 230
+    ),
+    HIGH_COMPRESSION(
+        titleFa = "فشرده‌سازی بالا (حداقل حجم)",
+        titleEn = "High Compression (Smallest File)",
+        maxImageDim = 960,
+        jpegQuality = 62,
+        targetMaxKbPerPage = 130
+    ),
+    LIGHT_HIGH_QUALITY(
+        titleFa = "کیفیت چاپ (فشرده‌سازی سبک)",
+        titleEn = "Print Quality (Light Compression)",
+        maxImageDim = 1600,
+        jpegQuality = 88,
+        targetMaxKbPerPage = 420
+    )
 }
 
 enum class ContentLevel(val titleFa: String, val titleEn: String) {
@@ -48,19 +97,19 @@ enum class PresentationStyle(
 }
 
 enum class ImageStrategy(val titleFa: String, val titleEn: String) {
-    PRESERVE_ORIGINAL("حفظ تصاویر اصلی", "Preserve Originals"),
-    IMPROVE_EXISTING("بهبود کیفیت تصاویر موجود", "Improve Existing Images"),
-    RECREATE_DIAGRAMS("بازسازی دیاگرام‌های علمی", "Recreate Diagrams"),
-    GENERATE_NEW("تولید تصویرسازی علمی جدید", "Generate New Illustrations"),
-    COMBINATION("ترکیب هوشمند همه روش‌ها", "Smart Hybrid Combination")
+    WEB_AND_AI_HYBRID("ترکیب هوشمند تصاویر وب و هوش مصنوعی", "Web Photos + AI Illustrations"),
+    WEB_IMAGES_ONLY("جستجو و دریافت تصاویر علمی از وب", "Web Scientific Photos Only"),
+    AI_GENERATED_ONLY("تولید تصویرسازی علمی با هوش مصنوعی", "AI Illustrations Only"),
+    IMPROVE_EXISTING("بازسازی و بهبود تصاویر منبع", "Enhance Source Figures"),
+    PRESERVE_ORIGINAL("حفظ تصاویر استخراج‌شده سند", "Preserve Original Images")
 }
 
-enum class SlideCountMode(val titleFa: String, val titleEn: String, val targetCount: Int) {
-    AUTO("خودکار بر اساس حجم سند", "Automatic", 0),
-    SHORT("کوتاه (۶ تا ۸ اسلاید)", "Short (6-8)", 7),
-    STANDARD("استاندارد (۱۰ تا ۱۲ اسلاید)", "Standard (10-12)", 11),
-    DETAILED("جامع (۱۴ تا ۱۸ اسلاید)", "Detailed (14-18)", 15),
-    CUSTOM("تعداد دلخواه", "Custom Count", 10)
+enum class ImageSourceType(val titleFa: String, val titleEn: String) {
+    NONE("بدون تصویر", "None"),
+    WEB_FETCHED("تصویر علمی وب", "Web Scientific Photo"),
+    AI_GENERATED("تصویرسازی هوش مصنوعی", "AI Illustration"),
+    SCIENTIFIC_SCHEMATIC("نمودار علمی برداری", "Scientific Schematic"),
+    SOURCE_DOC("برگرفته از فایل منبع", "From Source Document")
 }
 
 enum class DeckLanguage(val titleFa: String, val titleEn: String) {
@@ -69,13 +118,13 @@ enum class DeckLanguage(val titleFa: String, val titleEn: String) {
     BILINGUAL_PERSIAN_ENGLISH("فارسی با اصطلاحات انگلیسی و لاتین", "Persian + English/Latin Terms")
 }
 
-enum class SlideLayoutType(val titleFa: String, val titleEn: String) {
-    TITLE_COVER("اسلاید عنوان", "Cover Slide"),
+enum class PdfSectionLayout(val titleFa: String, val titleEn: String) {
+    TITLE_COVER("جلد و معرفی پژوهش", "Cover & Overview"),
     OBJECTIVES("اهداف یادگیری", "Learning Objectives"),
-    CONCEPT_EXPLANATION("توضیح مفهوم علمی", "Concept Explanation"),
-    PROCESS_STEPS("مراحل و فرآیند", "Process & Mechanism"),
+    CONCEPT_EXPLANATION("شرح و تبیین علمی", "Concept Explanation"),
+    PROCESS_STEPS("مراحل و مکانیسم", "Process & Mechanism"),
     COMPARISON_TABLE("جدول مقایسه‌ای", "Comparison Table"),
-    DIAGRAM_FOCUS("تمرکز بر دیاگرام علمی", "Diagram Focus"),
+    DIAGRAM_FOCUS("تمرکز بر تصویر و دیاگرام", "Figure & Diagram Focus"),
     SUMMARY_TAKEAWAYS("جمع‌بندی نکات کلیدی", "Key Takeaways"),
     GLOSSARY_REFERENCES("واژه‌نامه و منابع", "Glossary & References")
 }
@@ -134,13 +183,12 @@ data class ScientificOutline(
 )
 
 data class ProjectSettings(
-    val outputFormat: OutputFormat = OutputFormat.BOTH,
+    val pdfLayoutMode: PdfDocumentLayoutMode = PdfDocumentLayoutMode.EDITORIAL_HANDBOOK,
+    val pdfCompressionLevel: PdfCompressionLevel = PdfCompressionLevel.AUTO_BALANCED,
     val contentLevel: ContentLevel = ContentLevel.STANDARD,
     val writingStyle: WritingStyle = WritingStyle.ACADEMIC,
     val presentationStyle: PresentationStyle = PresentationStyle.BOTANICAL_GREEN,
-    val imageStrategy: ImageStrategy = ImageStrategy.COMBINATION,
-    val slideCountMode: SlideCountMode = SlideCountMode.AUTO,
-    val customSlideCount: Int = 10,
+    val imageStrategy: ImageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
     val deckLanguage: DeckLanguage = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH,
     val includeGlossary: Boolean = true,
     val includeDefinitions: Boolean = true,
@@ -154,10 +202,10 @@ data class ProjectSettings(
     val includeLatinTerms: Boolean = true
 )
 
-data class SlideItem(
+data class PdfSectionItem(
     val id: String = UUID.randomUUID().toString(),
     val index: Int = 0,
-    val layoutType: SlideLayoutType = SlideLayoutType.CONCEPT_EXPLANATION,
+    val layoutType: PdfSectionLayout = PdfSectionLayout.CONCEPT_EXPLANATION,
     val title: String = "",
     val subtitle: String = "",
     val bullets: List<String> = emptyList(),
@@ -170,18 +218,21 @@ data class SlideItem(
     val sourcePageRef: String = "",
     val imagePath: String? = null,
     val originalImagePath: String? = null,
+    val webImageQuery: String = "",
+    val imageSourceType: ImageSourceType = ImageSourceType.NONE,
+    val imageAttribution: String = "",
     val imagePrompt: String = "",
     val imageCaption: String = "",
     val isAiGeneratedImage: Boolean = false,
     val imageWarning: String? = null,
     val textScale: Float = 1.0f,
     val customAccentHex: String? = null,
-    val speakerNotes: String = ""
+    val studyNotes: String = ""
 )
 
 data class QualityIssue(
     val id: String = UUID.randomUUID().toString(),
-    val slideIndex: Int,
+    val sectionIndex: Int,
     val severity: IssueSeverity,
     val category: String,
     val message: String,
@@ -197,12 +248,12 @@ data class QualityControlReport(
 
 data class HiradiaProject(
     val id: String = UUID.randomUUID().toString(),
-    val title: String = "پروژه علمی جدید",
+    val title: String = "جزوه علمی جدید",
     val updatedAt: Long = System.currentTimeMillis(),
     val documents: List<UploadedDocItem> = emptyList(),
     val outline: ScientificOutline? = null,
     val settings: ProjectSettings = ProjectSettings(),
-    val slides: List<SlideItem> = emptyList(),
+    val sections: List<PdfSectionItem> = emptyList(),
     val qcReport: QualityControlReport? = null
 )
 
@@ -215,6 +266,8 @@ data class ExportRecord(
     val filePath: String,
     val fileName: String,
     val fileSizeBytes: Long,
+    val originalSizeBytes: Long = fileSizeBytes,
+    val compressionSavedPercent: Int = 0,
     val createdAt: Long = System.currentTimeMillis()
 )
 
@@ -276,13 +329,12 @@ object ProjectJsonCodec {
 
         val s = project.settings
         root.put("settings", JSONObject().apply {
-            put("outputFormat", s.outputFormat.name)
+            put("pdfLayoutMode", s.pdfLayoutMode.name)
+            put("pdfCompressionLevel", s.pdfCompressionLevel.name)
             put("contentLevel", s.contentLevel.name)
             put("writingStyle", s.writingStyle.name)
             put("presentationStyle", s.presentationStyle.name)
             put("imageStrategy", s.imageStrategy.name)
-            put("slideCountMode", s.slideCountMode.name)
-            put("customSlideCount", s.customSlideCount)
             put("deckLanguage", s.deckLanguage.name)
             put("includeGlossary", s.includeGlossary)
             put("includeDefinitions", s.includeDefinitions)
@@ -296,36 +348,39 @@ object ProjectJsonCodec {
             put("includeLatinTerms", s.includeLatinTerms)
         })
 
-        val slidesArr = JSONArray()
-        project.slides.forEach { sl ->
-            slidesArr.put(JSONObject().apply {
-                put("id", sl.id)
-                put("index", sl.index)
-                put("layoutType", sl.layoutType.name)
-                put("title", sl.title)
-                put("subtitle", sl.subtitle)
-                put("bullets", JSONArray(sl.bullets))
-                put("bodyParagraph", sl.bodyParagraph)
-                put("formulas", JSONArray(sl.formulas))
-                put("processSteps", JSONArray(sl.processSteps))
-                put("tableHeaders", JSONArray(sl.tableHeaders))
+        val sectionsArr = JSONArray()
+        project.sections.forEach { sec ->
+            sectionsArr.put(JSONObject().apply {
+                put("id", sec.id)
+                put("index", sec.index)
+                put("layoutType", sec.layoutType.name)
+                put("title", sec.title)
+                put("subtitle", sec.subtitle)
+                put("bullets", JSONArray(sec.bullets))
+                put("bodyParagraph", sec.bodyParagraph)
+                put("formulas", JSONArray(sec.formulas))
+                put("processSteps", JSONArray(sec.processSteps))
+                put("tableHeaders", JSONArray(sec.tableHeaders))
                 put("tableRows", JSONArray().apply {
-                    sl.tableRows.forEach { row -> put(JSONArray(row)) }
+                    sec.tableRows.forEach { row -> put(JSONArray(row)) }
                 })
-                put("bilingualTerms", encodeTerms(sl.bilingualTerms))
-                put("sourcePageRef", sl.sourcePageRef)
-                put("imagePath", sl.imagePath ?: JSONObject.NULL)
-                put("originalImagePath", sl.originalImagePath ?: JSONObject.NULL)
-                put("imagePrompt", sl.imagePrompt)
-                put("imageCaption", sl.imageCaption)
-                put("isAiGeneratedImage", sl.isAiGeneratedImage)
-                put("imageWarning", sl.imageWarning ?: JSONObject.NULL)
-                put("textScale", sl.textScale.toDouble())
-                put("customAccentHex", sl.customAccentHex ?: JSONObject.NULL)
-                put("speakerNotes", sl.speakerNotes)
+                put("bilingualTerms", encodeTerms(sec.bilingualTerms))
+                put("sourcePageRef", sec.sourcePageRef)
+                put("imagePath", sec.imagePath ?: JSONObject.NULL)
+                put("originalImagePath", sec.originalImagePath ?: JSONObject.NULL)
+                put("webImageQuery", sec.webImageQuery)
+                put("imageSourceType", sec.imageSourceType.name)
+                put("imageAttribution", sec.imageAttribution)
+                put("imagePrompt", sec.imagePrompt)
+                put("imageCaption", sec.imageCaption)
+                put("isAiGeneratedImage", sec.isAiGeneratedImage)
+                put("imageWarning", sec.imageWarning ?: JSONObject.NULL)
+                put("textScale", sec.textScale.toDouble())
+                put("customAccentHex", sec.customAccentHex ?: JSONObject.NULL)
+                put("studyNotes", sec.studyNotes)
             })
         }
-        root.put("slides", slidesArr)
+        root.put("pdfSections", sectionsArr)
 
         project.qcReport?.let { qc ->
             root.put("qcReport", JSONObject().apply {
@@ -335,7 +390,7 @@ object ProjectJsonCodec {
                     qc.issues.forEach { iss ->
                         put(JSONObject().apply {
                             put("id", iss.id)
-                            put("slideIndex", iss.slideIndex)
+                            put("sectionIndex", iss.sectionIndex)
                             put("severity", iss.severity.name)
                             put("category", iss.category)
                             put("message", iss.message)
@@ -356,13 +411,18 @@ object ProjectJsonCodec {
         val docsArr = root.optJSONArray("documents") ?: JSONArray()
         for (i in 0 until docsArr.length()) {
             val d = docsArr.getJSONObject(i)
+            val format = when (val rawFmt = d.optString("format").uppercase()) {
+                "DOCX" -> DocFormat.DOCX
+                "IMAGE" -> DocFormat.IMAGE
+                else -> if (rawFmt == "PDF") DocFormat.PDF else DocFormat.PDF
+            }
             docs += UploadedDocItem(
                 id = d.optString("id", UUID.randomUUID().toString()),
                 uriString = d.optString("uriString"),
                 name = d.optString("name"),
                 mimeType = d.optString("mimeType"),
                 sizeBytes = d.optLong("sizeBytes"),
-                format = runCatching { DocFormat.valueOf(d.optString("format")) }.getOrDefault(DocFormat.PDF),
+                format = format,
                 pageCount = d.optInt("pageCount", 1),
                 extractedText = d.optString("extractedText"),
                 pageSnippets = d.optJSONArray("pageSnippets").toStringList(),
@@ -404,14 +464,20 @@ object ProjectJsonCodec {
 
         val sObj = root.optJSONObject("settings")
         val settings = if (sObj != null) {
+            val rawStrategy = sObj.optString("imageStrategy").uppercase()
+            val mappedStrategy = when (rawStrategy) {
+                "COMBINATION" -> ImageStrategy.WEB_AND_AI_HYBRID
+                "GENERATE_NEW" -> ImageStrategy.AI_GENERATED_ONLY
+                "RECREATE_DIAGRAMS" -> ImageStrategy.IMPROVE_EXISTING
+                else -> enumValueOrDefault(rawStrategy, ImageStrategy.WEB_AND_AI_HYBRID)
+            }
             ProjectSettings(
-                outputFormat = enumValueOrDefault(sObj.optString("outputFormat"), OutputFormat.BOTH),
+                pdfLayoutMode = enumValueOrDefault(sObj.optString("pdfLayoutMode"), PdfDocumentLayoutMode.EDITORIAL_HANDBOOK),
+                pdfCompressionLevel = enumValueOrDefault(sObj.optString("pdfCompressionLevel"), PdfCompressionLevel.AUTO_BALANCED),
                 contentLevel = enumValueOrDefault(sObj.optString("contentLevel"), ContentLevel.STANDARD),
                 writingStyle = enumValueOrDefault(sObj.optString("writingStyle"), WritingStyle.ACADEMIC),
                 presentationStyle = enumValueOrDefault(sObj.optString("presentationStyle"), PresentationStyle.BOTANICAL_GREEN),
-                imageStrategy = enumValueOrDefault(sObj.optString("imageStrategy"), ImageStrategy.COMBINATION),
-                slideCountMode = enumValueOrDefault(sObj.optString("slideCountMode"), SlideCountMode.AUTO),
-                customSlideCount = sObj.optInt("customSlideCount", 10),
+                imageStrategy = mappedStrategy,
                 deckLanguage = enumValueOrDefault(sObj.optString("deckLanguage"), DeckLanguage.BILINGUAL_PERSIAN_ENGLISH),
                 includeGlossary = sObj.optBoolean("includeGlossary", true),
                 includeDefinitions = sObj.optBoolean("includeDefinitions", true),
@@ -426,36 +492,51 @@ object ProjectJsonCodec {
             )
         } else ProjectSettings()
 
-        val slidesArr = root.optJSONArray("slides") ?: JSONArray()
-        val slides = (0 until slidesArr.length()).map { idx ->
-            val sl = slidesArr.getJSONObject(idx)
-            val rowsArr = sl.optJSONArray("tableRows") ?: JSONArray()
+        val sectionsArr = root.optJSONArray("pdfSections") ?: root.optJSONArray("slides") ?: JSONArray()
+        val sections = (0 until sectionsArr.length()).map { idx ->
+            val sec = sectionsArr.getJSONObject(idx)
+            val rowsArr = sec.optJSONArray("tableRows") ?: JSONArray()
             val rows = (0 until rowsArr.length()).map { rIdx ->
                 rowsArr.optJSONArray(rIdx).toStringList()
             }
-            SlideItem(
-                id = sl.optString("id", UUID.randomUUID().toString()),
-                index = sl.optInt("index", idx),
-                layoutType = enumValueOrDefault(sl.optString("layoutType"), SlideLayoutType.CONCEPT_EXPLANATION),
-                title = sl.optString("title"),
-                subtitle = sl.optString("subtitle"),
-                bullets = sl.optJSONArray("bullets").toStringList(),
-                bodyParagraph = sl.optString("bodyParagraph"),
-                formulas = sl.optJSONArray("formulas").toStringList(),
-                processSteps = sl.optJSONArray("processSteps").toStringList(),
-                tableHeaders = sl.optJSONArray("tableHeaders").toStringList(),
+            val imgPath = sec.optString("imagePath").takeIf { !sec.isNull("imagePath") && it.isNotBlank() }
+            val isAi = sec.optBoolean("isAiGeneratedImage", false)
+            val rawSrcType = sec.optString("imageSourceType")
+            val resolvedSrcType = if (rawSrcType.isNotBlank()) {
+                enumValueOrDefault(rawSrcType, ImageSourceType.NONE)
+            } else {
+                when {
+                    imgPath == null -> ImageSourceType.NONE
+                    isAi -> ImageSourceType.AI_GENERATED
+                    else -> ImageSourceType.SOURCE_DOC
+                }
+            }
+            PdfSectionItem(
+                id = sec.optString("id", UUID.randomUUID().toString()),
+                index = sec.optInt("index", idx),
+                layoutType = enumValueOrDefault(sec.optString("layoutType"), PdfSectionLayout.CONCEPT_EXPLANATION),
+                title = sec.optString("title"),
+                subtitle = sec.optString("subtitle"),
+                bullets = sec.optJSONArray("bullets").toStringList(),
+                bodyParagraph = sec.optString("bodyParagraph"),
+                formulas = sec.optJSONArray("formulas").toStringList(),
+                processSteps = sec.optJSONArray("processSteps").toStringList(),
+                tableHeaders = sec.optJSONArray("tableHeaders").toStringList(),
                 tableRows = rows,
-                bilingualTerms = decodeTerms(sl.optJSONArray("bilingualTerms")),
-                sourcePageRef = sl.optString("sourcePageRef"),
-                imagePath = sl.optString("imagePath").takeIf { !sl.isNull("imagePath") && it.isNotBlank() },
-                originalImagePath = sl.optString("originalImagePath").takeIf { !sl.isNull("originalImagePath") && it.isNotBlank() },
-                imagePrompt = sl.optString("imagePrompt"),
-                imageCaption = sl.optString("imageCaption"),
-                isAiGeneratedImage = sl.optBoolean("isAiGeneratedImage", false),
-                imageWarning = sl.optString("imageWarning").takeIf { !sl.isNull("imageWarning") && it.isNotBlank() },
-                textScale = sl.optDouble("textScale", 1.0).toFloat(),
-                customAccentHex = sl.optString("customAccentHex").takeIf { !sl.isNull("customAccentHex") && it.isNotBlank() },
-                speakerNotes = sl.optString("speakerNotes")
+                bilingualTerms = decodeTerms(sec.optJSONArray("bilingualTerms")),
+                sourcePageRef = sec.optString("sourcePageRef"),
+                imagePath = imgPath,
+                originalImagePath = sec.optString("originalImagePath").takeIf { !sec.isNull("originalImagePath") && it.isNotBlank() },
+                webImageQuery = sec.optString("webImageQuery"),
+                imageSourceType = resolvedSrcType,
+                imageAttribution = sec.optString("imageAttribution"),
+                imagePrompt = sec.optString("imagePrompt"),
+                imageCaption = sec.optString("imageCaption"),
+                isAiGeneratedImage = isAi,
+                imageWarning = sec.optString("imageWarning").takeIf { !sec.isNull("imageWarning") && it.isNotBlank() },
+                textScale = sec.optDouble("textScale", 1.0).toFloat(),
+                customAccentHex = sec.optString("customAccentHex").takeIf { !sec.isNull("customAccentHex") && it.isNotBlank() },
+                studyNotes = sec.optString("studyNotes").ifBlank { sec.optString("speakerNotes") }
             )
         }
 
@@ -463,9 +544,10 @@ object ProjectJsonCodec {
             val issArr = q.optJSONArray("issues") ?: JSONArray()
             val issues = (0 until issArr.length()).map { i ->
                 val obj = issArr.getJSONObject(i)
+                val secIdx = if (obj.has("sectionIndex")) obj.optInt("sectionIndex", 0) else obj.optInt("slideIndex", 0)
                 QualityIssue(
                     id = obj.optString("id", UUID.randomUUID().toString()),
-                    slideIndex = obj.optInt("slideIndex", 0),
+                    sectionIndex = secIdx.coerceAtLeast(0),
                     severity = enumValueOrDefault(obj.optString("severity"), IssueSeverity.WARNING),
                     category = obj.optString("category"),
                     message = obj.optString("message"),
@@ -482,12 +564,12 @@ object ProjectJsonCodec {
 
         return HiradiaProject(
             id = root.optString("id", UUID.randomUUID().toString()),
-            title = root.optString("title", "پروژه علمی"),
+            title = root.optString("title", "جزوه علمی"),
             updatedAt = root.optLong("updatedAt", System.currentTimeMillis()),
             documents = docs,
             outline = outline,
             settings = settings,
-            slides = slides,
+            sections = sections,
             qcReport = qc
         )
     }

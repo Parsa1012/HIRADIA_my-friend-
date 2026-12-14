@@ -5,6 +5,7 @@ import android.util.Log
 import com.example.ai.AnalysisCheckpointStore
 import com.example.ai.GeminiRestClient
 import com.example.ai.ScientificAiEngine
+import com.example.ai.WebImageFetcher
 import com.example.data.HiradiaDatabase
 import com.example.data.HiradiaRepository
 import com.example.processing.DocumentProcessor
@@ -22,7 +23,8 @@ class HiradiaApplication : Application() {
     val apiKeyPool by lazy { ApiKeyPoolManager(this) }
     val restClient by lazy { GeminiRestClient() }
     val checkpointStore by lazy { AnalysisCheckpointStore(this) }
-    val aiEngine by lazy { ScientificAiEngine(this, documentProcessor, apiKeyPool, restClient) }
+    val webImageFetcher by lazy { WebImageFetcher(this) }
+    val aiEngine by lazy { ScientificAiEngine(this, documentProcessor, apiKeyPool, restClient, webImageFetcher) }
     val analysisCoordinator by lazy { AnalysisCoordinator() }
 
     override fun onCreate() {
