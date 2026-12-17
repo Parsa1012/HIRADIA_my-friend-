@@ -166,7 +166,7 @@ fun UploadAndOutlineScreen(
                 }
             }
 
-            items(project.documents, key = { it.id }) { doc ->
+            itemsIndexed(project.documents, key = { idx, d -> "${d.id}_$idx" }) { _, doc ->
                 Card(
                     shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -352,7 +352,7 @@ fun UploadAndOutlineScreen(
                     }
                 }
 
-                itemsIndexed(outline.sections, key = { _, s -> s.id }) { idx, section ->
+                itemsIndexed(outline.sections, key = { idx, s -> "${s.id}_$idx" }) { idx, section ->
                     OutlineSectionExpandableCard(
                         index = idx + 1,
                         section = section,

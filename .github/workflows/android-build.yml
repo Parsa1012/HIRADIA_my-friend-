@@ -45,15 +45,15 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Build Installable Debug APK (v1.0.9, no signing secrets required)
+      - name: Build Installable Debug APK (v1.1, no signing or encryption secrets)
         run: ./gradlew :app:assembleDebug --no-daemon --no-configuration-cache
 
-      - name: Package v1.0.9 APK & Checksum
+      - name: Package v1.1 APK & Checksum
         run: |
           APK_SRC="app/build/outputs/apk/debug/app-debug.apk"
           test -s "$APK_SRC"
-          cp "$APK_SRC" "HIRADIA-v1.0.9.apk"
-          sha256sum "HIRADIA-v1.0.9.apk" > "HIRADIA-v1.0.9.apk.sha256"
+          cp "$APK_SRC" "HIRADIA-v1.1.apk"
+          sha256sum "HIRADIA-v1.1.apk" > "HIRADIA-v1.1.apk.sha256"
 
       - name: Run JVM Unit Tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.ExampleUnitTest" --no-daemon --no-configuration-cache
@@ -61,23 +61,23 @@ jobs:
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: HIRADIA-v1.0.9
+          name: HIRADIA-v1.1
           retention-days: 30
           path: |
-            HIRADIA-v1.0.9.apk
-            HIRADIA-v1.0.9.apk.sha256
+            HIRADIA-v1.1.apk
+            HIRADIA-v1.1.apk.sha256
 
-      - name: Publish GitHub Release v1.0.9
+      - name: Publish GitHub Release v1.1
         if: github.event_name != 'pull_request'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if ! gh release view "v1.0.9" >/dev/null 2>&1; then
-            gh release create "v1.0.9" "HIRADIA-v1.0.9.apk" "HIRADIA-v1.0.9.apk.sha256" \
+          if ! gh release view "v1.1" >/dev/null 2>&1; then
+            gh release create "v1.1" "HIRADIA-v1.1.apk" "HIRADIA-v1.1.apk.sha256" \
               --target "${{ github.sha }}" \
-              --title "HIRADIA v1.0.9" \
+              --title "HIRADIA v1.1" \
               --notes-file RELEASE_NOTES.md
           else
-            gh release upload "v1.0.9" "HIRADIA-v1.0.9.apk" "HIRADIA-v1.0.9.apk.sha256" --clobber
+            gh release upload "v1.1" "HIRADIA-v1.1.apk" "HIRADIA-v1.1.apk.sha256" --clobber
           fi

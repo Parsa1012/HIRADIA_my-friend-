@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -192,7 +193,7 @@ fun QualityAndExportScreen(
                     }
                 }
 
-                items(qc.issues, key = { it.id }) { issue ->
+                itemsIndexed(qc.issues, key = { idx, issue -> "${issue.id}_$idx" }) { _, issue ->
                     val accent = when (issue.severity) {
                         IssueSeverity.CRITICAL -> MaterialTheme.colorScheme.error
                         IssueSeverity.WARNING -> ScientificWarning

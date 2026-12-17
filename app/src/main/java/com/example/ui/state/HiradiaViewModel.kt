@@ -921,7 +921,9 @@ class HiradiaViewModel(
 
                     val latestProj = _currentProject.value
                     pushUndoSnapshot(latestProj.sections)
-                    val combined = (latestProj.sections + recoveredWithSchematics).mapIndexed { i, s -> s.copy(index = i) }
+                    val combined = (latestProj.sections + recoveredWithSchematics)
+                        .distinctBy { it.id }
+                        .mapIndexed { i, s -> s.copy(index = i) }
                     updateAndPersist(latestProj.copy(sections = combined, qcReport = null))
                 }
                 _failedPdfSectionIds.value = retryRes.failedSectionIds

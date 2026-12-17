@@ -344,7 +344,7 @@ fun PdfStudioScreen(
             // Section Thumbnail Strip with visual source badges
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    itemsIndexed(sections, key = { _, s -> s.id }) { idx, sec ->
+                    itemsIndexed(sections, key = { idx, s -> "${s.id}_$idx" }) { idx, sec ->
                         val selected = idx == safeIndex
                         Surface(
                             shape = RoundedCornerShape(14.dp),
