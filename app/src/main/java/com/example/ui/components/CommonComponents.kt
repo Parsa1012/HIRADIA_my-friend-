@@ -9,9 +9,12 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -26,19 +29,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -58,6 +71,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
@@ -66,11 +80,19 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.localization.LocalAppStrings
+import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.DeckLanguage
+import com.example.model.HiradiaProject
 import com.example.model.ImageSourceType
+import com.example.model.PdfCompressionLevel
+import com.example.model.PdfDocumentLayoutMode
 import com.example.model.PdfSectionItem
 import com.example.model.PdfSectionLayout
+import com.example.model.PipelineLiveState
+import com.example.model.PipelineStage
 import com.example.model.PresentationStyle
+import com.example.model.StudyProfile
 import com.example.ui.state.TaskUiState
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.ScientificSuccess
@@ -88,10 +110,13 @@ fun TaskStatusBanner(
 ) {
     val strings = LocalAppStrings.current
 
-    // Automatically dismiss non-error success popups so they never linger or overlap content
+    // Automatically dismiss non-error popups so they never linger or overlap content
     LaunchedEffect(taskState) {
         if (taskState is TaskUiState.Success) {
-            delay(3_600L)
+            delay(1_800L)
+            onDismiss()
+        } else if (taskState is TaskUiState.Running && (taskState.progress ?: 0f) >= 0.999f) {
+            delay(850L)
             onDismiss()
         }
     }
@@ -775,4 +800,526 @@ fun parseHexColor(hex: String): Color = try {
     Color(android.graphics.Color.parseColor(hex))
 } catch (_: Exception) {
     AntiqueGold
+}
+
+@Composable
+fun StudyProfileSelectorCard(
+    activeProfile: StudyProfile?,
+    uiLanguage: UiLanguage,
+    onSelectProfile: (StudyProfile) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+
+    Surface(
+        shape = RoundedCornerShape(18.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                Text(
+                    text = strings.studyProfilesTitle,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                StudyProfile.entries.forEach { profile ->
+                    val selected = activeProfile == profile
+                    val icon = when (profile) {
+                        StudyProfile.FAST_EXAM_CRAM -> Icons.Rounded.Bolt
+                        StudyProfile.DEEP_LECTURE_NOTES -> Icons.Rounded.AutoStories
+                        StudyProfile.VISUAL_DIAGRAM_SHEET -> Icons.Rounded.Image
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f) else MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(
+                            width = if (selected) 1.5.dp else 1.dp,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clickable { onSelectProfile(profile) }
+                            .testTag("study_profile_${profile.name.lowercase()}")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                imageVector = icon,
+                                contentDescription = null,
+                                tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = if (isFa) profile.titleFa else profile.titleEn,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surfaceContainer,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Text(
+                                            text = BidiUtils.isolateLtr(profile.recommendedModel),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontFamily = FontFamily.Monospace,
+                                            color = MaterialTheme.colorScheme.secondary,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = if (isFa) profile.subtitleFa else profile.subtitleEn,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (selected) {
+                                Icon(
+                                    imageVector = Icons.Rounded.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun PipelineStageStepperCard(
+    pipelineState: PipelineLiveState,
+    uiLanguage: UiLanguage,
+    onPause: (() -> Unit)? = null,
+    onResume: (() -> Unit)? = null,
+    onCancel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+    val pct = (pipelineState.overallProgress * 100).toInt().coerceIn(0, 100)
+    val shouldShow = pipelineState.isActive && !(pct >= 100 && !pipelineState.isPaused)
+
+    AnimatedVisibility(
+        visible = shouldShow,
+        enter = fadeIn() + expandVertically(),
+        exit = fadeOut() + shrinkVertically(),
+        modifier = modifier
+    ) {
+        val orderedStages = listOf(
+            PipelineStage.EXTRACTING_OUTLINE to strings.stageExtractOutline,
+            PipelineStage.GENERATING_SECTIONS to strings.stageGenerateSections,
+            PipelineStage.FETCHING_DIAGRAMS to strings.stageFetchDiagrams,
+            PipelineStage.BUILDING_PDF to strings.stageBuildPdf
+        )
+        val activeIdx = orderedStages.indexOfFirst { it.first == pipelineState.stage }.coerceAtLeast(0)
+
+        Card(
+            shape = RoundedCornerShape(18.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)),
+            modifier = Modifier.fillMaxWidth().testTag("pipeline_stage_stepper_card")
+        ) {
+            Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = pipelineState.headline.ifBlank { orderedStages[activeIdx].second },
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        val countText = if (pipelineState.totalUnits > 0) {
+                            "${pipelineState.currentUnit}/${pipelineState.totalUnits}"
+                        } else ""
+                        val etaText = pipelineState.estimatedRemainingSec?.takeIf { it > 0 && !pipelineState.isPaused }?.let { sec ->
+                            if (isFa) " • ~${sec}ث باقی‌مانده" else " • ~${sec}s left"
+                        }.orEmpty()
+                        val detailText = pipelineState.detail.takeIf { it.isNotBlank() }?.let {
+                            " • ${BidiUtils.formatMixedForRtl(it)}"
+                        }.orEmpty()
+                        Text(
+                            text = "$pct%${if (countText.isNotEmpty()) " • $countText" else ""}$etaText$detailText",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (pipelineState.isPaused && onResume != null) {
+                            IconButton(
+                                onClick = onResume,
+                                modifier = Modifier.size(48.dp).testTag("pipeline_resume_button")
+                            ) {
+                                Icon(Icons.Rounded.PlayArrow, contentDescription = strings.resumeOperation, tint = ScientificSuccess)
+                            }
+                        } else if (!pipelineState.isPaused && onPause != null) {
+                            IconButton(
+                                onClick = onPause,
+                                modifier = Modifier.size(48.dp).testTag("pipeline_pause_button")
+                            ) {
+                                Icon(Icons.Rounded.Pause, contentDescription = strings.pauseOperation, tint = MaterialTheme.colorScheme.primary)
+                            }
+                        }
+                        OutlinedButton(
+                            onClick = onCancel,
+                            modifier = Modifier.heightIn(min = 48.dp).testTag("pipeline_cancel_button")
+                        ) {
+                            Icon(Icons.Rounded.Cancel, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(strings.cancelOperation, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                        }
+                    }
+                }
+
+                LinearProgressIndicator(
+                    progress = { pipelineState.overallProgress.coerceIn(0.03f, 1f) },
+                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    orderedStages.forEachIndexed { idx, (_, label) ->
+                        val isDone = idx < activeIdx || pipelineState.stage == PipelineStage.COMPLETED
+                        val isCurrent = idx == activeIdx
+                        val chipBg = when {
+                            isCurrent -> MaterialTheme.colorScheme.primary
+                            isDone -> ScientificSuccess.copy(alpha = 0.18f)
+                            else -> MaterialTheme.colorScheme.surface.copy(alpha = 0.65f)
+                        }
+                        val chipFg = when {
+                            isCurrent -> MaterialTheme.colorScheme.onPrimary
+                            isDone -> ScientificSuccess
+                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                        Surface(
+                            color = chipBg,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (isDone) {
+                                    Icon(Icons.Rounded.Check, contentDescription = null, tint = chipFg, modifier = Modifier.size(12.dp))
+                                    Spacer(modifier = Modifier.width(2.dp))
+                                }
+                                Text(
+                                    text = "${idx + 1}. $label",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                                    color = chipFg,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun LivePdfDensityPreviewCard(
+    project: HiradiaProject,
+    uiLanguage: UiLanguage,
+    onChangeLayout: (PdfDocumentLayoutMode) -> Unit,
+    onChangeTheme: (PresentationStyle) -> Unit,
+    onChangeCompression: (PdfCompressionLevel) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+    val settings = project.settings
+    val style = settings.presentationStyle
+    val layoutMode = settings.pdfLayoutMode
+    val compression = settings.pdfCompressionLevel
+
+    val sectionCount = project.sections.size.coerceAtLeast(project.outline?.sections?.count { it.included } ?: 4)
+    val estPages = when (layoutMode) {
+        PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> (sectionCount * 0.65f).toInt().coerceAtLeast(1) + 1
+        PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> sectionCount + 2
+        PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> sectionCount + 2
+    }
+    val estKb = estPages * (compression.targetMaxKbPerPage.coerceAtMost(240))
+
+    val sampleSection = project.sections.firstOrNull() ?: PdfSectionItem(
+        id = "preview_sample",
+        title = project.title.ifBlank { if (isFa) "مرور ساختار و متابولیسم سلولی" else "Cellular Structure & Bioenergetics" },
+        subtitle = if (isFa) "پیش‌نمایش زنده تراکم صفحه و رنگ‌بندی A4" else "Live A4 page density & palette preview",
+        bodyParagraph = if (isFa) "فرآیند تبدیل انرژی در میتوکندری و کلروپلاست بر پایه گرادیان پروتون غشایی و سنتز آنزیمی ATP استوار است."
+        else "Cellular bioenergetics depends on transmembrane proton gradients coupled to ATP synthase catalysis.",
+        bullets = if (isFa) listOf(
+            "واکنش‌های نوری در تیلاکوئید و چرخه کالوین در استروما",
+            "نسبت بازده ATP و کنترل آلوستریک آنزیم‌ها"
+        ) else listOf(
+            "Thylakoid photophosphorylation & stromal carbon fixation",
+            "Chemiosmotic coupling and allosteric enzyme control"
+        ),
+        formulas = listOf("ATP + H₂O → ADP + Pi  (ΔG°′ = −30.5 kJ/mol)"),
+        studyNotes = if (isFa) "نکته کلیدی: تغییر تم یا فشرده‌سازی بدون فراخوانی مجدد AI اعمال می‌شود."
+        else "Tip: Theme & compression switch locally in seconds.",
+        sourcePageRef = "p. 1–3"
+    )
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = modifier.fillMaxWidth().testTag("live_pdf_preview_card")
+    ) {
+        Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Rounded.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = strings.livePreviewTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Text(
+                        text = BidiUtils.isolateLtr("~$estPages p • ~${estKb}KB"),
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            // Interactive Layout Density Tabs
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PdfDocumentLayoutMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = layoutMode == mode,
+                        onClick = { onChangeLayout(mode) },
+                        label = {
+                            Text(
+                                text = if (isFa) mode.titleFa else mode.titleEn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("preview_layout_${mode.name.lowercase()}")
+                    )
+                }
+            }
+
+            // Compact Live A4 Page Miniature
+            val docDir = if (settings.deckLanguage == DeckLanguage.ENGLISH) LayoutDirection.Ltr else LayoutDirection.Rtl
+            val pageBg = parseHexColor(style.bgHex)
+            val pagePrimary = parseHexColor(style.primaryHex)
+            val pageAccent = parseHexColor(style.accentHex)
+            val pageText = parseHexColor(style.textHex)
+
+            CompositionLocalProvider(LocalLayoutDirection provides docDir) {
+                Surface(
+                    color = pageBg,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.2.dp, pageAccent.copy(alpha = 0.65f)),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column {
+                        Box(modifier = Modifier.fillMaxWidth().height(5.dp).background(pageAccent))
+                        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = sampleSection.title,
+                                    color = pagePrimary,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = if (layoutMode == PdfDocumentLayoutMode.COMPACT_EXAM_NOTES) 12.sp else 13.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(color = pageAccent.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = BidiUtils.isolateLtr(layoutMode.name.take(7)),
+                                        color = pagePrimary,
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                            if (layoutMode == PdfDocumentLayoutMode.ILLUSTRATED_REPORT) {
+                                Surface(
+                                    color = pagePrimary.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(0.8.dp, pageAccent.copy(alpha = 0.45f)),
+                                    modifier = Modifier.fillMaxWidth().height(56.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            Icon(Icons.Rounded.Image, contentDescription = null, tint = pagePrimary, modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = if (isFa) "جایگاه تصویر علمی و دیاگرام" else "Prominent Web / AI Figure Block",
+                                                color = pagePrimary,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                            if (layoutMode != PdfDocumentLayoutMode.COMPACT_EXAM_NOTES && sampleSection.bodyParagraph.isNotBlank()) {
+                                Text(
+                                    text = sampleSection.bodyParagraph,
+                                    color = pageText,
+                                    fontSize = 10.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            val bulletLimit = if (layoutMode == PdfDocumentLayoutMode.COMPACT_EXAM_NOTES) 2 else 1
+                            sampleSection.bullets.take(bulletLimit).forEach { b ->
+                                Text(
+                                    text = "• $b",
+                                    color = pageText,
+                                    fontSize = if (layoutMode == PdfDocumentLayoutMode.COMPACT_EXAM_NOTES) 9.5.sp else 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            if (sampleSection.formulas.isNotEmpty()) {
+                                Surface(
+                                    color = pagePrimary.copy(alpha = 0.07f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = BidiUtils.isolateLtr(sampleSection.formulas.first()),
+                                        color = pagePrimary,
+                                        fontFamily = FontFamily.Monospace,
+                                        fontSize = 9.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Quick Color Theme Swatches & Compression Pills
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = strings.presentationThemeLabel,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(2.dp), verticalAlignment = Alignment.CenterVertically) {
+                    PresentationStyle.entries.forEach { presetStyle ->
+                        val selected = style == presetStyle
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(CircleShape)
+                                .clickable { onChangeTheme(presetStyle) }
+                                .testTag("quick_theme_${presetStyle.name.lowercase()}")
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(parseHexColor(presetStyle.primaryHex))
+                                    .border(
+                                        width = if (selected) 3.dp else 1.dp,
+                                        color = if (selected) parseHexColor(presetStyle.accentHex) else MaterialTheme.colorScheme.outline,
+                                        shape = CircleShape
+                                    )
+                            )
+                        }
+                    }
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                PdfCompressionLevel.entries.forEach { level ->
+                    FilterChip(
+                        selected = compression == level,
+                        onClick = { onChangeCompression(level) },
+                        label = {
+                            Text(
+                                text = if (isFa) level.titleFa else level.titleEn,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        },
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("quick_comp_${level.name.lowercase()}")
+                    )
+                }
+            }
+        }
+    }
 }

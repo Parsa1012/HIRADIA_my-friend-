@@ -34,6 +34,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.security.AiExecutionConfig
 import com.example.security.EnginePreset
 import com.example.security.GeminiModelCatalog
@@ -166,7 +167,7 @@ fun AiEngineConfigSection(
                         label = {
                             Column(modifier = Modifier.padding(vertical = 2.dp)) {
                                 Text(
-                                    text = option.id,
+                                    text = BidiUtils.isolateLtr(option.id),
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = if (config.primaryModel == option.id) FontWeight.Bold else FontWeight.Medium
@@ -201,7 +202,7 @@ fun AiEngineConfigSection(
                     )
                     Text(
                         text = if (isFa) {
-                            "زنجیره جایگزین خودکار: ${fallbackChain.joinToString(" ← ")}"
+                            "زنجیره جایگزین خودکار: ${fallbackChain.joinToString(" ← ") { BidiUtils.isolateLtr(it) }}"
                         } else {
                             "Auto fallback chain: ${fallbackChain.joinToString(" -> ")}"
                         },

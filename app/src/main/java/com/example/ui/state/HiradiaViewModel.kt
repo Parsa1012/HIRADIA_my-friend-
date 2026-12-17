@@ -1,11 +1,23 @@
 package com.example.ui.state
 
+import android.Manifest
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.util.Log
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.HiradiaApplication
+import com.example.MainActivity
+import com.example.R
 import com.example.ai.ScientificDiagramRenderer
 import com.example.ai.WebImageCandidate
 import com.example.ai.sanitizeSensitiveMessage
@@ -16,33 +28,45 @@ import com.example.model.HiradiaProject
 import com.example.model.ImageSourceType
 import com.example.model.ImageStrategy
 import com.example.model.OutlineSection
+import com.example.model.PdfCompressionLevel
 import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PdfJobStatus
+import com.example.model.PdfQueueJob
 import com.example.model.PdfSectionItem
 import com.example.model.PdfSectionLayout
+import com.example.model.PipelineLiveState
+import com.example.model.PipelineStage
 import com.example.model.ProjectSettings
 import com.example.model.QualityControlReport
 import com.example.model.ScientificOutline
+import com.example.model.StudyProfile
 import com.example.model.UploadedDocItem
 import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyEntry
 import com.example.security.EnginePreset
 import com.example.security.KeySelectionMode
 import com.example.security.isFirebaseReady
+import com.example.service.AnalysisControlSignal
 import com.example.service.AnalysisForegroundService
 import com.example.service.AnalysisLiveStatus
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
@@ -116,9 +140,22 @@ class HiradiaViewModel(
     private val _isSearchingWebImages = MutableStateFlow(false)
     val isSearchingWebImages: StateFlow<Boolean> = _isSearchingWebImages.asStateFlow()
 
+    private val _pipelineState = MutableStateFlow(PipelineLiveState())
+    val pipelineState: StateFlow<PipelineLiveState> = _pipelineState.asStateFlow()
+
+    private val _pipelinePaused = MutableStateFlow(false)
+
+    private val _pdfJobQueue = MutableStateFlow<List<PdfQueueJob>>(emptyList())
+    val pdfJobQueue: StateFlow<List<PdfQueueJob>> = _pdfJobQueue.asStateFlow()
+
     private var activeJob: Job? = null
     private var visualBatchJob: Job? = null
     private var webSearchJob: Job? = null
+    private var pdfQueueJobWorker: Job? = null
+    private val queueMutex = Mutex()
+    private val pendingQueuedPayloads = mutableMapOf<String, HiradiaProject>()
+    private var pendingAutoPdfProjectId: String? = null
+    private var pendingAutoPdfCallback: (() -> Unit)? = null
     private var lastUndoSectionId: String? = null
     private var lastUndoTimestampMs: Long = 0L
 
@@ -126,11 +163,75 @@ class HiradiaViewModel(
         refreshPoolCountsInStatus()
         viewModelScope.launch {
             analysisCoordinator.status.collect { live ->
+                val curSignal = analysisCoordinator.currentSignal()
                 val cur = _currentProject.value
-                if (live.projectId == cur.id && live.completedOutline != null) {
+                if (curSignal == AnalysisControlSignal.NONE &&
+                    live.projectId == cur.id &&
+                    live.completedOutline != null
+                ) {
                     val nextTitle = live.completedOutline.mainSubject.takeIf { it.isNotBlank() } ?: cur.title
                     if (cur.outline != live.completedOutline || cur.title != nextTitle) {
                         _currentProject.value = cur.copy(title = nextTitle, outline = live.completedOutline)
+                    }
+                }
+                if (curSignal == AnalysisControlSignal.CANCELLED) {
+                    if (_pipelineState.value.stage == PipelineStage.EXTRACTING_OUTLINE) {
+                        _pipelineState.value = PipelineLiveState()
+                    }
+                    return@collect
+                }
+                if (live.isRunning || live.isPausedRetrying || live.isPausedByUser) {
+                    val frac = if (live.totalUnits > 0) {
+                        (live.completedUnits.toFloat() / live.totalUnits.toFloat()).coerceIn(0f, 1f)
+                    } else 0.1f
+                    _pipelineState.value = PipelineLiveState(
+                        stage = PipelineStage.EXTRACTING_OUTLINE,
+                        currentUnit = live.completedUnits,
+                        totalUnits = live.totalUnits,
+                        stageFraction = frac,
+                        headline = live.stage,
+                        detail = listOfNotNull(
+                            live.currentPageLabel.takeIf { it.isNotBlank() },
+                            live.currentModel.takeIf { it.isNotBlank() }
+                        ).joinToString(" • "),
+                        estimatedRemainingSec = live.estimatedRemainingSec,
+                        startedAtMs = _pipelineState.value.startedAtMs.takeIf { it > 0L } ?: System.currentTimeMillis(),
+                        isPaused = live.isPausedByUser || live.isPausedRetrying
+                    )
+                } else if (_pipelineState.value.stage == PipelineStage.EXTRACTING_OUTLINE) {
+                    if (curSignal == AnalysisControlSignal.NONE &&
+                        live.completedOutline != null &&
+                        live.projectId == _currentProject.value.id
+                    ) {
+                        val shouldAutoBuild = pendingAutoPdfProjectId == live.projectId
+                        val cb = pendingAutoPdfCallback
+                        if (shouldAutoBuild) {
+                            pendingAutoPdfProjectId = null
+                            pendingAutoPdfCallback = null
+                            generatePdfSectionsAndVisuals(forceRefresh = false) {
+                                enqueuePdfBuildJob(
+                                    mode = _currentProject.value.settings.pdfLayoutMode,
+                                    onComplete = { cb?.invoke() }
+                                )
+                            }
+                        } else {
+                            _pipelineState.value = PipelineLiveState(
+                                stage = PipelineStage.COMPLETED,
+                                currentUnit = live.totalUnits.coerceAtLeast(1),
+                                totalUnits = live.totalUnits.coerceAtLeast(1),
+                                stageFraction = 1f,
+                                headline = live.stage
+                            )
+                        }
+                    } else if (!live.lastError.isNullOrBlank()) {
+                        pendingAutoPdfProjectId = null
+                        pendingAutoPdfCallback = null
+                        _pipelineState.value = PipelineLiveState(
+                            stage = PipelineStage.FAILED,
+                            headline = live.lastError.orEmpty()
+                        )
+                    } else {
+                        _pipelineState.value = PipelineLiveState()
                     }
                 }
             }
@@ -156,6 +257,57 @@ class HiradiaViewModel(
             summary.cooldownCount,
             summary.quotaExhaustedCount
         )
+    }
+
+    fun applyStudyProfile(profile: StudyProfile) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val proj = _currentProject.value
+        val updatedSettings = proj.settings.copy(
+            studyProfile = profile,
+            contentLevel = profile.contentLevel,
+            writingStyle = profile.writingStyle,
+            pdfLayoutMode = profile.pdfLayoutMode,
+            imageStrategy = profile.imageStrategy,
+            pdfCompressionLevel = profile.compressionLevel
+        )
+        updateAndPersist(proj.copy(settings = updatedSettings))
+        viewModelScope.launch {
+            apiKeyPool.applyPreset(if (profile.highSpeedMode) EnginePreset.HIGH_SPEED else EnginePreset.RESILIENT_ANTI_DROP)
+            apiKeyPool.setPrimaryModel(profile.recommendedModel)
+            analysisCoordinator.update { it.copy(currentModel = profile.recommendedModel) }
+            appendLiveLog(
+                if (isFa) "پروفیل مطالعه «${profile.titleFa}» فعال شد" else "Applied study profile: ${profile.titleEn}"
+            )
+            _taskState.value = TaskUiState.Success(
+                if (isFa) "پروفیل «${profile.titleFa}» اعمال شد." else "${profile.titleEn} profile applied."
+            )
+        }
+    }
+
+    fun quickStartGeneratePdf(profile: StudyProfile, onQueuedOrDone: () -> Unit = {}) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val proj = _currentProject.value
+        if (proj.documents.isEmpty()) {
+            _taskState.value = TaskUiState.Error(
+                if (isFa) "ابتدا حداقل یک فایل PDF، DOCX یا عکس صفحه کتاب انتخاب کنید."
+                else "Select at least one PDF, DOCX, or image file first."
+            )
+            return
+        }
+        applyStudyProfile(profile)
+        val outline = _currentProject.value.outline
+        if (outline == null || outline.sections.none { it.included }) {
+            pendingAutoPdfProjectId = proj.id
+            pendingAutoPdfCallback = onQueuedOrDone
+            analyzeDocuments()
+        } else {
+            generatePdfSectionsAndVisuals(forceRefresh = false) {
+                enqueuePdfBuildJob(
+                    mode = profile.pdfLayoutMode,
+                    onComplete = { onQueuedOrDone() }
+                )
+            }
+        }
     }
 
     fun applyEnginePreset(preset: EnginePreset) {
@@ -256,8 +408,18 @@ class HiradiaViewModel(
     fun clearKeyCooldowns() {
         viewModelScope.launch {
             apiKeyPool.clearAllCooldowns()
+            apiKeys.value.forEach { aiEngine.tokenBucketLimiter.clearCooldown(it.id) }
             refreshPoolCountsInStatus()
             appendLiveLog("وضعیت خنک‌سازی کلیدها بازنشانی شد.")
+        }
+    }
+
+    fun resetSingleKeyCooldown(id: String) {
+        viewModelScope.launch {
+            apiKeyPool.resetKeyCooldown(id)
+            aiEngine.tokenBucketLimiter.clearCooldown(id)
+            refreshPoolCountsInStatus()
+            appendLiveLog("وضعیت محدودیت کلید بازنشانی شد.")
         }
     }
 
@@ -266,12 +428,13 @@ class HiradiaViewModel(
         val testModel = executionConfig.value.primaryModel
         viewModelScope.launch {
             apiKeyPool.setKeyTesting(id)
-            val result = restClient.validateApiKey(target.apiKey, testModel)
-            result.onSuccess { msg ->
-                apiKeyPool.recordTestResult(id, true, msg)
+            val result = restClient.validateApiKeyDetailed(target.apiKey, testModel)
+            result.onSuccess { report ->
+                apiKeyPool.recordTestResult(id, true, report.message, latencyMs = report.latencyMs)
+                aiEngine.tokenBucketLimiter.clearCooldown(id)
                 refreshPoolCountsInStatus()
-                appendLiveLog("تست ${target.label} (${target.maskedKey()}) با $testModel موفق بود")
-                _taskState.value = TaskUiState.Success("${target.label}: $msg")
+                appendLiveLog("تست ${target.label} (${target.maskedKey()}) با $testModel موفق بود (${report.latencyMs}ms)")
+                _taskState.value = TaskUiState.Success("${target.label}: ${report.message}")
             }.onFailure { err ->
                 val reason = sanitizeSensitiveMessage(err.localizedMessage, 140).ifBlank { "Test failed" }
                 apiKeyPool.recordTestResult(id, false, reason)
@@ -298,11 +461,12 @@ class HiradiaViewModel(
                         async {
                             sem.withPermit {
                                 apiKeyPool.setKeyTesting(entry.id)
-                                val result = restClient.validateApiKey(entry.apiKey, testModel)
-                                result.onSuccess { msg ->
+                                val result = restClient.validateApiKeyDetailed(entry.apiKey, testModel)
+                                result.onSuccess { report ->
                                     okCount.incrementAndGet()
-                                    apiKeyPool.recordTestResult(entry.id, true, msg)
-                                    appendLiveLog("تست ${entry.label} (${entry.maskedKey()}) موفق بود")
+                                    apiKeyPool.recordTestResult(entry.id, true, report.message, latencyMs = report.latencyMs)
+                                    aiEngine.tokenBucketLimiter.clearCooldown(entry.id)
+                                    appendLiveLog("تست ${entry.label} (${entry.maskedKey()}) موفق (${report.latencyMs}ms)")
                                 }.onFailure { err ->
                                     failCount.incrementAndGet()
                                     val reason = sanitizeSensitiveMessage(err.localizedMessage, 140).ifBlank { "Test failed" }
@@ -349,15 +513,64 @@ class HiradiaViewModel(
         _taskState.value = TaskUiState.Idle
     }
 
+    fun dismissCompletedProgressPopup() {
+        if (!_pipelineState.value.isActive && !_pipelineState.value.isPaused) {
+            _pipelineState.value = PipelineLiveState()
+        } else if (_pipelineState.value.overallProgress >= 0.999f && !_pipelineState.value.isPaused) {
+            _pipelineState.value = PipelineLiveState()
+        }
+        val st = analysisStatus.value
+        if (!st.isRunning && !st.isPausedByUser && st.progressPercent >= 100) {
+            analysisCoordinator.update {
+                it.copy(
+                    isRunning = false,
+                    isPausedRetrying = false,
+                    isPausedByUser = false,
+                    completedUnits = 0,
+                    totalUnits = 0,
+                    stage = ""
+                )
+            }
+        }
+        if (_taskState.value is TaskUiState.Success) {
+            _taskState.value = TaskUiState.Idle
+        }
+    }
+
     fun pauseScientificAnalysis() {
-        AnalysisForegroundService.requestPause(getApplication())
-        viewModelScope.launch {
-            apiKeyPool.releaseAllInFlight()
-            refreshPoolCountsInStatus()
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val live = analysisCoordinator.status.value
+        if (live.isRunning || live.isPausedRetrying) {
+            analysisCoordinator.requestPauseSignal()
+            AnalysisForegroundService.requestPause(getApplication())
+            viewModelScope.launch {
+                apiKeyPool.releaseAllInFlight()
+                refreshPoolCountsInStatus()
+            }
+        }
+        if (activeJob?.isActive == true || visualBatchJob?.isActive == true || pdfQueueJobWorker?.isActive == true || _pipelineState.value.isActive) {
+            _pipelinePaused.value = true
+            _pipelineState.value = _pipelineState.value.copy(
+                isPaused = true,
+                headline = if (isFa) "مکث موقت پردازش (بخش‌های انجام‌شده ذخیره شدند)" else "Processing paused (progress saved)"
+            )
+            appendLiveLog("توقف موقت پردازش توسط کاربر.")
         }
     }
 
     fun resumeScientificAnalysis() {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        if (_pipelinePaused.value) {
+            _pipelinePaused.value = false
+            _pipelineState.value = _pipelineState.value.copy(
+                isPaused = false,
+                headline = if (isFa) "در حال ادامه پردازش..." else "Resuming processing..."
+            )
+            appendLiveLog("ازسرگیری پردازش از نقطه توقف.")
+            if (activeJob?.isActive == true || visualBatchJob?.isActive == true || pdfQueueJobWorker?.isActive == true) {
+                return
+            }
+        }
         val targetProjectId = analysisStatus.value.projectId.ifBlank { _currentProject.value.id }
         if (targetProjectId == _currentProject.value.id) {
             analyzeDocuments()
@@ -367,14 +580,27 @@ class HiradiaViewModel(
     }
 
     fun cancelActiveTask() {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        pendingAutoPdfProjectId = null
+        pendingAutoPdfCallback = null
+        _pipelinePaused.value = false
+        analysisCoordinator.requestCancelSignal()
         activeJob?.cancel()
         activeJob = null
         visualBatchJob?.cancel()
         visualBatchJob = null
         webSearchJob?.cancel()
         webSearchJob = null
+        pdfQueueJobWorker?.cancel()
+        pdfQueueJobWorker = null
         AnalysisForegroundService.requestCancel(getApplication())
         viewModelScope.launch {
+            queueMutex.withLock { pendingQueuedPayloads.clear() }
+            _pdfJobQueue.value = _pdfJobQueue.value.map { job ->
+                if (job.status == PdfJobStatus.QUEUED || job.status == PdfJobStatus.RUNNING) {
+                    job.copy(status = PdfJobStatus.CANCELLED, stageLabel = if (isFa) "لغو شد" else "Cancelled")
+                } else job
+            }
             apiKeyPool.releaseAllInFlight()
             refreshPoolCountsInStatus()
         }
@@ -386,18 +612,23 @@ class HiradiaViewModel(
                 isPausedByUser = false,
                 activeWorkersCount = 0,
                 estimatedRemainingSec = null,
-                stage = if (uiLanguage.value == UiLanguage.FA) "لغو شد" else "Cancelled",
+                completedOutline = null,
+                completedUnits = 0,
+                totalUnits = 0,
+                stage = if (isFa) "لغو شد" else "Cancelled",
                 activeKeysCount = sum.readyCount,
                 coolingKeysCount = sum.cooldownCount,
                 exhaustedKeysCount = sum.quotaExhaustedCount,
                 lastError = null
             )
         }
+        _pipelineState.value = PipelineLiveState(stage = PipelineStage.IDLE)
         appendLiveLog("عملیات توسط کاربر لغو شد.")
         _taskState.value = TaskUiState.Idle
     }
 
     fun startNewProject() {
+        _pipelinePaused.value = false
         activeJob?.cancel()
         activeJob = null
         visualBatchJob?.cancel()
@@ -413,10 +644,12 @@ class HiradiaViewModel(
         _selectedSectionIndex.value = 0
         val defaultTitle = if (uiLanguage.value == UiLanguage.FA) "جزوه علمی جدید" else "New Academic PDF Project"
         _currentProject.value = HiradiaProject(title = defaultTitle)
+        _pipelineState.value = PipelineLiveState()
         _taskState.value = TaskUiState.Idle
     }
 
     fun openProject(project: HiradiaProject) {
+        _pipelinePaused.value = false
         activeJob?.cancel()
         activeJob = null
         visualBatchJob?.cancel()
@@ -431,6 +664,7 @@ class HiradiaViewModel(
         _webImageResults.value = emptyList()
         _selectedSectionIndex.value = 0
         _currentProject.value = project
+        _pipelineState.value = PipelineLiveState()
         _taskState.value = TaskUiState.Idle
     }
 
@@ -438,6 +672,7 @@ class HiradiaViewModel(
         if (analysisStatus.value.projectId == projectId &&
             (analysisStatus.value.isRunning || analysisStatus.value.isPausedByUser)
         ) {
+            analysisCoordinator.requestCancelSignal()
             AnalysisForegroundService.requestCancel(getApplication())
         }
         viewModelScope.launch {
@@ -584,16 +819,23 @@ class HiradiaViewModel(
         _failedPdfSectionIds.value = emptyList()
         val initialSectionsSnapshot = proj.sections
 
+        val stageStartedMs = System.currentTimeMillis()
         activeJob = viewModelScope.launch {
-            _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال بازنویسی علمی و تدوین بخش‌های PDF..."
-                else "Rewriting scientific content & structuring PDF sections...",
-                0.08f
+            val startHeadline = if (isFa) "در حال بازنویسی علمی و تدوین بخش‌های PDF..." else "Rewriting scientific content & structuring PDF sections..."
+            _taskState.value = TaskUiState.Running(startHeadline, 0.08f)
+            _pipelineState.value = PipelineLiveState(
+                stage = PipelineStage.GENERATING_SECTIONS,
+                currentUnit = 0,
+                totalUnits = outline.sections.count { it.included },
+                stageFraction = 0.05f,
+                headline = startHeadline,
+                startedAtMs = stageStartedMs
             )
             try {
                 pushUndoSnapshot(initialSectionsSnapshot)
                 var hasNavigated = false
 
+                _pipelinePaused.value = false
                 val result = aiEngine.generatePdfSectionsFromOutline(
                     outline = outline,
                     settings = proj.settings,
@@ -601,14 +843,34 @@ class HiradiaViewModel(
                     projectId = proj.id,
                     checkpointStore = app.checkpointStore,
                     forceRefresh = forceRefresh,
+                    pauseGate = _pipelinePaused,
                     onProgress = { prog ->
-                        val frac = if (prog.totalBatches > 0) {
-                            (0.10f + 0.68f * (prog.completedBatches.toFloat() / prog.totalBatches.toFloat())).coerceIn(0.10f, 0.80f)
-                        } else 0.25f
+                        val batchFrac = if (prog.totalBatches > 0) {
+                            (prog.completedBatches.toFloat() / prog.totalBatches.toFloat()).coerceIn(0f, 1f)
+                        } else 0.2f
+                        val etaSec = if (prog.completedBatches > 0 && prog.totalBatches > prog.completedBatches) {
+                            val elapsedSec = ((System.currentTimeMillis() - stageStartedMs) / 1000.0).coerceAtLeast(1.0)
+                            val perBatch = elapsedSec / prog.completedBatches
+                            ((prog.totalBatches - prog.completedBatches) * perBatch).toInt().coerceAtLeast(2)
+                        } else null
+                        val msg = if (isFa) prog.stageFa else prog.stageEn
                         _taskState.value = TaskUiState.Running(
-                            message = if (isFa) prog.stageFa else prog.stageEn,
-                            progress = frac
+                            message = msg,
+                            progress = (0.10f + 0.65f * batchFrac).coerceIn(0.10f, 0.78f)
                         )
+                        if (!_pipelinePaused.value) {
+                            _pipelineState.value = PipelineLiveState(
+                                stage = PipelineStage.GENERATING_SECTIONS,
+                                currentUnit = prog.completedBatches,
+                                totalUnits = prog.totalBatches.coerceAtLeast(1),
+                                stageFraction = batchFrac,
+                                headline = msg,
+                                detail = "${prog.generatedSectionsCount} ${if (isFa) "بخش" else "sections"}",
+                                estimatedRemainingSec = etaSec,
+                                startedAtMs = stageStartedMs,
+                                isPaused = false
+                            )
+                        }
                     },
                     onBatchSectionsReady = { orderedSectionsSoFar, _, _ ->
                         val latestProj = _currentProject.value
@@ -622,7 +884,11 @@ class HiradiaViewModel(
                 )
 
                 val sections = result.sections
-                if (_currentProject.value.id != proj.id) return@launch
+                if (_currentProject.value.id != proj.id) {
+                    _pipelineState.value = PipelineLiveState()
+                    _taskState.value = TaskUiState.Idle
+                    return@launch
+                }
                 if (sections.isEmpty()) {
                     val errMsg = result.errorSummary ?: if (isFa) {
                         "تولید بخش‌های PDF ناموفق بود. وضعیت کلیدهای API یا اتصال شبکه را بررسی کنید."
@@ -630,6 +896,7 @@ class HiradiaViewModel(
                         "PDF section generation failed. Check API keys or network connectivity."
                     }
                     _failedPdfSectionIds.value = result.failedSectionIds
+                    _pipelineState.value = PipelineLiveState(stage = PipelineStage.FAILED, headline = errMsg)
                     _taskState.value = TaskUiState.Error(errMsg)
                     return@launch
                 }
@@ -649,191 +916,243 @@ class HiradiaViewModel(
 
                 if (visualTargets.isEmpty() || strategy == ImageStrategy.PRESERVE_ORIGINAL) {
                     if (result.failedSectionIds.isEmpty()) {
-                        _taskState.value = TaskUiState.Success(
-                            if (isFa) "${sections.size} بخش علمی برای PDF ساخته شد."
-                            else "Generated ${sections.size} academic PDF sections."
-                        )
+                        val doneMsg = if (isFa) "${sections.size} بخش علمی برای PDF ساخته شد."
+                        else "Generated ${sections.size} academic PDF sections."
+                        _pipelineState.value = PipelineLiveState(stage = PipelineStage.COMPLETED, stageFraction = 1f, headline = doneMsg)
+                        _taskState.value = TaskUiState.Success(doneMsg)
                     } else {
                         val failedNames = result.failedSectionTitles.take(2).joinToString("، ")
-                        _taskState.value = TaskUiState.Error(
-                            if (isFa) "${sections.size} بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
-                            else "Generated ${sections.size} sections; ${result.failedSectionIds.size} failed ($failedNames)."
-                        )
+                        val warnMsg = if (isFa) "${sections.size} بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
+                        else "Generated ${sections.size} sections; ${result.failedSectionIds.size} failed ($failedNames)."
+                        _pipelineState.value = PipelineLiveState(stage = PipelineStage.COMPLETED, stageFraction = 1f, headline = warnMsg)
+                        _taskState.value = TaskUiState.Error(warnMsg)
                     }
                     return@launch
                 }
 
                 val discipline = outline.detectedDiscipline.ifBlank { outline.mainSubject }
                 visualBatchJob = viewModelScope.launch {
-                    var webCount = 0
-                    var aiVisualCount = 0
-                    var schematicCount = 0
-                    var lastVisualWarning: String? = null
+                    val visStartMs = System.currentTimeMillis()
+                    val webCount = AtomicInteger(0)
+                    val aiVisualCount = AtomicInteger(0)
+                    val schematicCount = AtomicInteger(0)
+                    val completedVisuals = AtomicInteger(0)
+                    val visualMergeMutex = Mutex()
+                    val visualParallelism = maxOf(2, apiKeyPool.activeConcurrencyLimit()).coerceIn(2, 4)
+                    val visualSem = Semaphore(visualParallelism)
+
+                    val initVisMsg = if (isFa) {
+                        "تامین هم‌زمان تصاویر علمی وب / AI (${visualTargets.size} مورد)..."
+                    } else {
+                        "Fetching & synthesizing scientific visuals in parallel (${visualTargets.size})..."
+                    }
+                    _taskState.value = TaskUiState.Running(initVisMsg, 0.80f)
+                    _pipelineState.value = PipelineLiveState(
+                        stage = PipelineStage.FETCHING_DIAGRAMS,
+                        currentUnit = 0,
+                        totalUnits = visualTargets.size,
+                        stageFraction = 0.05f,
+                        headline = initVisMsg,
+                        startedAtMs = visStartMs
+                    )
+
                     try {
-                        visualTargets.forEachIndexed { cIdx, targetSec ->
-                            val stepFrac = 0.80f + 0.19f * ((cIdx + 1).toFloat() / visualTargets.size.toFloat())
-                            _taskState.value = TaskUiState.Running(
-                                if (isFa) "تامین تصویر علمی (وب / هوش مصنوعی) برای بخش ${targetSec.index + 1} (${cIdx + 1} از ${visualTargets.size})..."
-                                else "Sourcing scientific visual (Web / AI) ${cIdx + 1}/${visualTargets.size}...",
-                                stepFrac
-                            )
+                        coroutineScope {
+                            visualTargets.mapIndexed { cIdx, targetSec ->
+                                async(Dispatchers.IO) {
+                                    visualSem.withPermit {
+                                        _pipelinePaused.first { !it }
+                                        val latestSec = _currentProject.value.sections.firstOrNull { it.id == targetSec.id } ?: targetSec
+                                        var attachedPath: String? = latestSec.imagePath
+                                        var markedAi = latestSec.isAiGeneratedImage
+                                        var srcType = latestSec.imageSourceType
+                                        var attribution = latestSec.imageAttribution
+                                        var secWarning: String? = null
+                                        var lastVisualWarning: String? = null
 
-                            val latestSec = _currentProject.value.sections.firstOrNull { it.id == targetSec.id } ?: targetSec
-                            var attachedPath: String? = latestSec.imagePath
-                            var markedAi = latestSec.isAiGeneratedImage
-                            var srcType = latestSec.imageSourceType
-                            var attribution = latestSec.imageAttribution
-                            var secWarning: String? = null
+                                        val webQuery = latestSec.webImageQuery.ifBlank {
+                                            "${latestSec.title} $discipline".trim()
+                                        }
 
-                            val webQuery = latestSec.webImageQuery.ifBlank {
-                                "${latestSec.title} $discipline".trim()
-                            }
+                                        val preferEnhance = (strategy == ImageStrategy.IMPROVE_EXISTING ||
+                                            (strategy == ImageStrategy.WEB_AND_AI_HYBRID && latestSec.layoutType == PdfSectionLayout.DIAGRAM_FOCUS)) &&
+                                            !latestSec.originalImagePath.isNullOrBlank()
 
-                            val preferEnhance = (strategy == ImageStrategy.IMPROVE_EXISTING ||
-                                (strategy == ImageStrategy.WEB_AND_AI_HYBRID && latestSec.layoutType == PdfSectionLayout.DIAGRAM_FOCUS)) &&
-                                !latestSec.originalImagePath.isNullOrBlank()
+                                        val preferWebFirst = strategy == ImageStrategy.WEB_IMAGES_ONLY ||
+                                            (strategy == ImageStrategy.WEB_AND_AI_HYBRID && !preferEnhance && (cIdx % 2 == 0 || latestSec.webImageQuery.isNotBlank()))
 
-                            val preferWebFirst = strategy == ImageStrategy.WEB_IMAGES_ONLY ||
-                                (strategy == ImageStrategy.WEB_AND_AI_HYBRID && !preferEnhance && (cIdx % 2 == 0 || latestSec.webImageQuery.isNotBlank()))
+                                        if (preferEnhance && !latestSec.originalImagePath.isNullOrBlank()) {
+                                            runCatching {
+                                                aiEngine.enhanceOrRecreateDiagram(
+                                                    originalPath = latestSec.originalImagePath,
+                                                    slideTitle = latestSec.title,
+                                                    caption = latestSec.imageCaption.ifBlank { latestSec.title },
+                                                    deckLanguage = proj.settings.deckLanguage
+                                                )
+                                            }.onSuccess { path ->
+                                                attachedPath = path
+                                                markedAi = true
+                                                srcType = ImageSourceType.AI_GENERATED
+                                                aiVisualCount.incrementAndGet()
+                                            }.onFailure { err ->
+                                                if (err is CancellationException) throw err
+                                                lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                                appendLiveLog("بهبود تصویر بخش ${latestSec.index + 1} ناموفق بود؛ بررسی جایگزین...")
+                                            }
+                                        } else if (preferWebFirst && webQuery.isNotBlank()) {
+                                            val webImg = runCatching {
+                                                aiEngine.fetchBestWebImageForQuery(webQuery)
+                                            }.getOrNull()
+                                            if (webImg != null) {
+                                                attachedPath = webImg.localPath
+                                                markedAi = false
+                                                srcType = ImageSourceType.WEB_FETCHED
+                                                attribution = webImg.attribution
+                                                webCount.incrementAndGet()
+                                                appendLiveLog("تصویر علمی وب برای بخش ${latestSec.index + 1} آماده شد (${webImg.attribution})")
+                                            }
+                                        }
 
-                            if (preferEnhance && !latestSec.originalImagePath.isNullOrBlank()) {
-                                runCatching {
-                                    aiEngine.enhanceOrRecreateDiagram(
-                                        originalPath = latestSec.originalImagePath,
-                                        slideTitle = latestSec.title,
-                                        caption = latestSec.imageCaption.ifBlank { latestSec.title },
-                                        deckLanguage = proj.settings.deckLanguage
-                                    )
-                                }.onSuccess { path ->
-                                    attachedPath = path
-                                    markedAi = true
-                                    srcType = ImageSourceType.AI_GENERATED
-                                    aiVisualCount++
-                                }.onFailure { err ->
-                                    if (err is CancellationException) throw err
-                                    lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
-                                    appendLiveLog("بهبود تصویر بخش ${latestSec.index + 1} ناموفق بود؛ بررسی جایگزین...")
-                                }
-                            } else if (preferWebFirst && webQuery.isNotBlank()) {
-                                val webImg = runCatching {
-                                    aiEngine.fetchBestWebImageForQuery(webQuery)
-                                }.getOrNull()
-                                if (webImg != null) {
-                                    attachedPath = webImg.localPath
-                                    markedAi = false
-                                    srcType = ImageSourceType.WEB_FETCHED
-                                    attribution = webImg.attribution
-                                    webCount++
-                                    appendLiveLog("تصویر علمی وب برای بخش ${latestSec.index + 1} دریافت شد (${webImg.attribution})")
-                                }
-                            }
+                                        val shouldTryAiGen = attachedPath.isNullOrBlank() &&
+                                            (strategy == ImageStrategy.AI_GENERATED_ONLY || strategy == ImageStrategy.WEB_AND_AI_HYBRID)
+                                        if (shouldTryAiGen) {
+                                            val effectivePrompt = latestSec.imagePrompt.ifBlank {
+                                                "${latestSec.title}: ${latestSec.subtitle}. ${latestSec.bullets.take(3).joinToString("; ")}"
+                                            }
+                                            runCatching {
+                                                aiEngine.generateScientificIllustration(
+                                                    subjectPrompt = effectivePrompt,
+                                                    discipline = discipline,
+                                                    deckLanguage = proj.settings.deckLanguage
+                                                )
+                                            }.onSuccess { path ->
+                                                attachedPath = path
+                                                markedAi = true
+                                                srcType = ImageSourceType.AI_GENERATED
+                                                aiVisualCount.incrementAndGet()
+                                            }.onFailure { err ->
+                                                if (err is CancellationException) throw err
+                                                lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
+                                                appendLiveLog("تصویرسازی AI بخش ${latestSec.index + 1} ناموفق بود ($lastVisualWarning)")
+                                            }
+                                        }
 
-                            // AI generation when strategy asks for AI or hybrid still lacks an image
-                            val shouldTryAiGen = attachedPath.isNullOrBlank() &&
-                                (strategy == ImageStrategy.AI_GENERATED_ONLY || strategy == ImageStrategy.WEB_AND_AI_HYBRID)
-                            if (shouldTryAiGen) {
-                                val effectivePrompt = latestSec.imagePrompt.ifBlank {
-                                    "${latestSec.title}: ${latestSec.subtitle}. ${latestSec.bullets.take(3).joinToString("; ")}"
-                                }
-                                runCatching {
-                                    aiEngine.generateScientificIllustration(
-                                        subjectPrompt = effectivePrompt,
-                                        discipline = discipline,
-                                        deckLanguage = proj.settings.deckLanguage
-                                    )
-                                }.onSuccess { path ->
-                                    attachedPath = path
-                                    markedAi = true
-                                    srcType = ImageSourceType.AI_GENERATED
-                                    aiVisualCount++
-                                }.onFailure { err ->
-                                    if (err is CancellationException) throw err
-                                    lastVisualWarning = sanitizeSensitiveMessage(err.localizedMessage, 110)
-                                    appendLiveLog("تصویرسازی هوش مصنوعی بخش ${latestSec.index + 1} ناموفق بود ($lastVisualWarning)")
-                                }
-                            }
+                                        if (attachedPath.isNullOrBlank() && strategy == ImageStrategy.WEB_AND_AI_HYBRID && webQuery.isNotBlank()) {
+                                            val webFallback = runCatching { aiEngine.fetchBestWebImageForQuery(webQuery) }.getOrNull()
+                                            if (webFallback != null) {
+                                                attachedPath = webFallback.localPath
+                                                markedAi = false
+                                                srcType = ImageSourceType.WEB_FETCHED
+                                                attribution = webFallback.attribution
+                                                webCount.incrementAndGet()
+                                            }
+                                        }
 
-                            // If AI-only or Improve failed, try Web image before schematic if hybrid
-                            if (attachedPath.isNullOrBlank() && strategy == ImageStrategy.WEB_AND_AI_HYBRID && webQuery.isNotBlank()) {
-                                val webFallback = runCatching { aiEngine.fetchBestWebImageForQuery(webQuery) }.getOrNull()
-                                if (webFallback != null) {
-                                    attachedPath = webFallback.localPath
-                                    markedAi = false
-                                    srcType = ImageSourceType.WEB_FETCHED
-                                    attribution = webFallback.attribution
-                                    webCount++
-                                }
-                            }
+                                        if (attachedPath.isNullOrBlank()) {
+                                            val schematicPath = runCatching {
+                                                diagramRenderer.renderSectionSchematic(
+                                                    section = latestSec,
+                                                    style = proj.settings.presentationStyle,
+                                                    language = proj.settings.deckLanguage
+                                                )
+                                            }.getOrNull()
+                                            if (!schematicPath.isNullOrBlank()) {
+                                                attachedPath = schematicPath
+                                                markedAi = false
+                                                srcType = ImageSourceType.SCIENTIFIC_SCHEMATIC
+                                                schematicCount.incrementAndGet()
+                                                if (lastVisualWarning != null) {
+                                                    secWarning = if (isFa) {
+                                                        "دیاگرام شماتیک برداری ساخته شد (تصویرسازی ابری در این کلید در دسترس نبود)."
+                                                    } else {
+                                                        "Structured scientific schematic rendered (cloud visual unavailable)."
+                                                    }
+                                                }
+                                            }
+                                        }
 
-                            // Deterministic high-resolution schematic fallback whenever no image was produced
-                            if (attachedPath.isNullOrBlank()) {
-                                val schematicPath = runCatching {
-                                    diagramRenderer.renderSectionSchematic(
-                                        section = latestSec,
-                                        style = proj.settings.presentationStyle,
-                                        language = proj.settings.deckLanguage
-                                    )
-                                }.getOrNull()
-                                if (!schematicPath.isNullOrBlank()) {
-                                    attachedPath = schematicPath
-                                    markedAi = false
-                                    srcType = ImageSourceType.SCIENTIFIC_SCHEMATIC
-                                    schematicCount++
-                                    if (lastVisualWarning != null) {
-                                        secWarning = if (isFa) {
-                                            "دیاگرام شماتیک برداری ساخته شد (تصویرسازی ابری در این کلید در دسترس نبود)."
-                                        } else {
-                                            "Structured scientific schematic rendered (cloud visual unavailable)."
+                                        val doneVis = completedVisuals.incrementAndGet()
+                                        val visFrac = (doneVis.toFloat() / visualTargets.size.toFloat()).coerceIn(0f, 1f)
+                                        val visEta = if (doneVis > 0 && visualTargets.size > doneVis) {
+                                            val elSec = ((System.currentTimeMillis() - visStartMs) / 1000.0).coerceAtLeast(1.0)
+                                            ((visualTargets.size - doneVis) * (elSec / doneVis)).toInt().coerceAtLeast(1)
+                                        } else null
+
+                                        visualMergeMutex.withLock {
+                                            if (!attachedPath.isNullOrBlank()) {
+                                                val current = _currentProject.value
+                                                if (current.id == proj.id) {
+                                                    val merged = current.sections.map { existing ->
+                                                        if (existing.id == targetSec.id) {
+                                                            existing.copy(
+                                                                imagePath = attachedPath,
+                                                                imageCaption = existing.imageCaption.ifBlank { existing.title },
+                                                                imageSourceType = srcType,
+                                                                imageAttribution = attribution,
+                                                                isAiGeneratedImage = markedAi,
+                                                                imageWarning = secWarning
+                                                            )
+                                                        } else existing
+                                                    }
+                                                    updateAndPersist(current.copy(sections = merged))
+                                                }
+                                            }
+                                            val progMsg = if (isFa) {
+                                                "تامین موازی تصاویر علمی ($doneVis از ${visualTargets.size})..."
+                                            } else {
+                                                "Parallel scientific visuals ($doneVis/${visualTargets.size})..."
+                                            }
+                                            _taskState.value = TaskUiState.Running(progMsg, 0.80f + 0.19f * visFrac)
+                                            if (!_pipelinePaused.value) {
+                                                _pipelineState.value = PipelineLiveState(
+                                                    stage = PipelineStage.FETCHING_DIAGRAMS,
+                                                    currentUnit = doneVis,
+                                                    totalUnits = visualTargets.size,
+                                                    stageFraction = visFrac,
+                                                    headline = progMsg,
+                                                    estimatedRemainingSec = visEta,
+                                                    startedAtMs = visStartMs
+                                                )
+                                            }
                                         }
                                     }
                                 }
-                            }
-
-                            if (!attachedPath.isNullOrBlank()) {
-                                val current = _currentProject.value
-                                if (current.id != proj.id) return@launch
-                                val merged = current.sections.map { existing ->
-                                    if (existing.id == targetSec.id) {
-                                        existing.copy(
-                                            imagePath = attachedPath,
-                                            imageCaption = existing.imageCaption.ifBlank { existing.title },
-                                            imageSourceType = srcType,
-                                            imageAttribution = attribution,
-                                            isAiGeneratedImage = markedAi,
-                                            imageWarning = secWarning
-                                        )
-                                    } else existing
-                                }
-                                updateAndPersist(current.copy(sections = merged))
-                            }
+                            }.awaitAll()
                         }
 
-                        if (_currentProject.value.id != proj.id) return@launch
+                        if (_currentProject.value.id != proj.id) {
+                            _pipelineState.value = PipelineLiveState()
+                            _taskState.value = TaskUiState.Idle
+                            return@launch
+                        }
                         val totalCount = _currentProject.value.sections.size
+                        val wCnt = webCount.get()
+                        val aCnt = aiVisualCount.get()
+                        val sCnt = schematicCount.get()
                         if (result.failedSectionIds.isEmpty()) {
                             val partsFa = buildList {
-                                if (webCount > 0) add("$webCount تصویر وب")
-                                if (aiVisualCount > 0) add("$aiVisualCount تصویر AI")
-                                if (schematicCount > 0) add("$schematicCount دیاگرام علمی")
+                                if (wCnt > 0) add("$wCnt تصویر وب")
+                                if (aCnt > 0) add("$aCnt تصویر AI")
+                                if (sCnt > 0) add("$sCnt دیاگرام علمی")
                             }.joinToString(" + ")
                             val partsEn = buildList {
-                                if (webCount > 0) add("$webCount web")
-                                if (aiVisualCount > 0) add("$aiVisualCount AI")
-                                if (schematicCount > 0) add("$schematicCount schematic")
+                                if (wCnt > 0) add("$wCnt web")
+                                if (aCnt > 0) add("$aCnt AI")
+                                if (sCnt > 0) add("$sCnt schematic")
                             }.joinToString(" + ")
-                            _taskState.value = TaskUiState.Success(
-                                if (isFa) {
-                                    "$totalCount بخش PDF ساخته شد" + if (partsFa.isNotBlank()) " ($partsFa)." else "."
-                                } else {
-                                    "Built $totalCount PDF sections" + if (partsEn.isNotBlank()) " ($partsEn visuals)." else "."
-                                }
-                            )
+                            val doneMsg = if (isFa) {
+                                "$totalCount بخش PDF ساخته شد" + if (partsFa.isNotBlank()) " ($partsFa)." else "."
+                            } else {
+                                "Built $totalCount PDF sections" + if (partsEn.isNotBlank()) " ($partsEn visuals)." else "."
+                            }
+                            _pipelineState.value = PipelineLiveState(stage = PipelineStage.COMPLETED, stageFraction = 1f, headline = doneMsg)
+                            _taskState.value = TaskUiState.Success(doneMsg)
                         } else {
                             val failedNames = result.failedSectionTitles.take(2).joinToString("، ")
-                            _taskState.value = TaskUiState.Error(
-                                if (isFa) "$totalCount بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
-                                else "Built $totalCount sections; ${result.failedSectionIds.size} failed ($failedNames)."
-                            )
+                            val warnMsg = if (isFa) "$totalCount بخش ساخته شد؛ اما ${result.failedSectionIds.size} سرفصل ($failedNames) کامل نشد."
+                            else "Built $totalCount sections; ${result.failedSectionIds.size} failed ($failedNames)."
+                            _pipelineState.value = PipelineLiveState(stage = PipelineStage.COMPLETED, stageFraction = 1f, headline = warnMsg)
+                            _taskState.value = TaskUiState.Error(warnMsg)
                         }
                     } catch (e: CancellationException) {
                         apiKeyPool.releaseAllInFlight()
@@ -844,20 +1163,20 @@ class HiradiaViewModel(
                 }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "PDF generation timed out", e)
-                _taskState.value = TaskUiState.Error(
-                    if (isFa) "مهلت پاسخگویی ساخت بخش‌های PDF به پایان رسید. دوباره تلاش کنید."
-                    else "PDF section generation timed out. Please try again."
-                )
+                val msg = if (isFa) "مهلت پاسخگویی ساخت بخش‌های PDF به پایان رسید. دوباره تلاش کنید."
+                else "PDF section generation timed out. Please try again."
+                _pipelineState.value = PipelineLiveState(stage = PipelineStage.FAILED, headline = msg)
+                _taskState.value = TaskUiState.Error(msg)
             } catch (e: CancellationException) {
                 apiKeyPool.releaseAllInFlight()
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "PDF section generation failed", e)
-                _taskState.value = TaskUiState.Error(
-                    sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
-                        if (isFa) "خطا در بازنویسی و ساخت بخش‌های PDF." else "PDF generation failed."
-                    }
-                )
+                val msg = sanitizeSensitiveMessage(e.localizedMessage, 180).ifBlank {
+                    if (isFa) "خطا در بازنویسی و ساخت بخش‌های PDF." else "PDF generation failed."
+                }
+                _pipelineState.value = PipelineLiveState(stage = PipelineStage.FAILED, headline = msg)
+                _taskState.value = TaskUiState.Error(msg)
             }
         }
     }
@@ -1327,46 +1646,260 @@ class HiradiaViewModel(
         visualBatchJob?.cancel()
         visualBatchJob = null
         activeJob = viewModelScope.launch {
-            _taskState.value = TaskUiState.Running(
-                if (isFa) "در حال رندر و فشرده‌سازی خودکار ${mode.titleFa}..." else "Rendering & auto-compressing ${mode.titleEn}...",
-                0.65f
+            val buildMsg = if (isFa) "در حال رندر و فشرده‌سازی خودکار ${mode.titleFa}..." else "Rendering & auto-compressing ${mode.titleEn}..."
+            _taskState.value = TaskUiState.Running(buildMsg, 0.65f)
+            _pipelineState.value = PipelineLiveState(
+                stage = PipelineStage.BUILDING_PDF,
+                currentUnit = 1,
+                totalUnits = 2,
+                stageFraction = 0.5f,
+                headline = buildMsg,
+                estimatedRemainingSec = 3,
+                startedAtMs = System.currentTimeMillis()
             )
             try {
-                val res = pdfExporter.exportByLayoutMode(proj, mode)
-                val shortBadge = when (mode) {
-                    PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> if (isFa) "PDF • جزوه" else "PDF • Handbook"
-                    PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> if (isFa) "PDF • خلاصه" else "PDF • Compact"
-                    PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> if (isFa) "PDF • مصور" else "PDF • Illustrated"
-                }
-                val record = ExportRecord(
-                    id = UUID.randomUUID().toString(),
-                    projectId = proj.id,
-                    projectTitle = proj.title,
-                    formatLabel = shortBadge,
-                    mimeType = "application/pdf",
-                    filePath = res.file.absolutePath,
-                    fileName = res.file.name,
-                    fileSizeBytes = res.compressedSizeBytes,
-                    originalSizeBytes = res.originalSizeBytes,
-                    compressionSavedPercent = res.savedPercent
+                val record = renderAndSavePdfRecord(proj, mode)
+                _pipelineState.value = PipelineLiveState(
+                    stage = PipelineStage.COMPLETED,
+                    stageFraction = 1f,
+                    headline = record.fileName
                 )
-                repository.saveExportRecord(record)
-                val sizeStr = documentProcessor.formatSize(res.compressedSizeBytes)
-                val savingsPart = if (res.savedPercent > 0) {
-                    if (isFa) " • فشرده‌سازی خودکار: ${res.savedPercent}% کاهش حجم" else " • Auto-compressed -${res.savedPercent}%"
+                val sizeStr = documentProcessor.formatSize(record.fileSizeBytes)
+                val savingsPart = if (record.compressionSavedPercent > 0) {
+                    if (isFa) " • فشرده‌سازی خودکار: ${record.compressionSavedPercent}% کاهش حجم" else " • Auto-compressed -${record.compressionSavedPercent}%"
                 } else {
                     if (isFa) " • بهینه‌شده ($sizeStr)" else " • Optimized ($sizeStr)"
                 }
                 _taskState.value = TaskUiState.Success(
-                    if (isFa) "فایل ${res.file.name} ساخته شد$savingsPart" else "Exported ${res.file.name}$savingsPart"
+                    if (isFa) "فایل ${record.fileName} ساخته شد$savingsPart" else "Exported ${record.fileName}$savingsPart"
                 )
                 onExported(record)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "PDF export failed", e)
-                _taskState.value = TaskUiState.Error(e.localizedMessage ?: "PDF export failed.")
+                val err = e.localizedMessage ?: "PDF export failed."
+                _pipelineState.value = PipelineLiveState(stage = PipelineStage.FAILED, headline = err)
+                _taskState.value = TaskUiState.Error(err)
             }
+        }
+    }
+
+    fun enqueuePdfBuildJob(
+        mode: PdfDocumentLayoutMode = _currentProject.value.settings.pdfLayoutMode,
+        projectOverride: HiradiaProject? = null,
+        onComplete: (ExportRecord) -> Unit = {}
+    ) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val proj = projectOverride ?: _currentProject.value
+        if (proj.sections.isEmpty()) {
+            _taskState.value = TaskUiState.Error(if (isFa) "بخشی برای ساخت PDF وجود ندارد." else "No PDF sections to queue.")
+            return
+        }
+        val jobId = UUID.randomUUID().toString()
+        val job = PdfQueueJob(
+            id = jobId,
+            projectId = proj.id,
+            projectTitle = proj.title,
+            layoutMode = mode,
+            compressionLevel = proj.settings.pdfCompressionLevel,
+            status = PdfJobStatus.QUEUED,
+            progressPercent = 0,
+            stageLabel = if (isFa) "در صف پس‌زمینه..." else "Queued in background..."
+        )
+        viewModelScope.launch {
+            queueMutex.withLock {
+                pendingQueuedPayloads[jobId] = proj
+                _pdfJobQueue.value = (listOf(job) + _pdfJobQueue.value).take(12)
+            }
+            ensureQueueWorkerRunning(onComplete)
+        }
+    }
+
+    private fun ensureQueueWorkerRunning(latestCallback: (ExportRecord) -> Unit) {
+        if (pdfQueueJobWorker?.isActive == true) return
+        pdfQueueJobWorker = viewModelScope.launch(Dispatchers.IO) {
+            while (true) {
+                _pipelinePaused.first { !it }
+                val nextJob = queueMutex.withLock {
+                    _pdfJobQueue.value.lastOrNull { it.status == PdfJobStatus.QUEUED }
+                } ?: break
+
+                val snapshot = queueMutex.withLock { pendingQueuedPayloads[nextJob.id] }
+                if (snapshot == null) {
+                    updateQueueJob(nextJob.id) { it.copy(status = PdfJobStatus.CANCELLED) }
+                    continue
+                }
+                val isFa = uiLanguage.value == UiLanguage.FA
+                updateQueueJob(nextJob.id) {
+                    it.copy(
+                        status = PdfJobStatus.RUNNING,
+                        progressPercent = 35,
+                        stageLabel = if (isFa) "رندر و فشرده‌سازی خودکار PDF..." else "Rendering & compressing PDF..."
+                    )
+                }
+                if (!_pipelinePaused.value) {
+                    _pipelineState.value = PipelineLiveState(
+                        stage = PipelineStage.BUILDING_PDF,
+                        currentUnit = 1,
+                        totalUnits = 2,
+                        stageFraction = 0.55f,
+                        headline = if (isFa) "ساخت پس‌زمینه ${snapshot.title}" else "Background build: ${snapshot.title}"
+                    )
+                }
+                try {
+                    val record = renderAndSavePdfRecord(snapshot, nextJob.layoutMode)
+                    updateQueueJob(nextJob.id) {
+                        it.copy(
+                            status = PdfJobStatus.COMPLETED,
+                            progressPercent = 100,
+                            stageLabel = record.fileName,
+                            outputFilePath = record.filePath,
+                            fileSizeBytes = record.fileSizeBytes,
+                            compressionSavedPercent = record.compressionSavedPercent,
+                            completedAt = System.currentTimeMillis()
+                        )
+                    }
+                    _pipelineState.value = PipelineLiveState(
+                        stage = PipelineStage.COMPLETED,
+                        currentUnit = 2,
+                        totalUnits = 2,
+                        stageFraction = 1f,
+                        headline = record.fileName
+                    )
+                    _taskState.value = TaskUiState.Success(
+                        if (isFa) "PDF پس‌زمینه آماده شد: ${record.fileName}" else "Background PDF ready: ${record.fileName}"
+                    )
+                    postPdfReadyNotification(record)
+                    viewModelScope.launch { latestCallback(record) }
+                } catch (e: CancellationException) {
+                    updateQueueJob(nextJob.id) {
+                        it.copy(status = PdfJobStatus.CANCELLED, stageLabel = if (isFa) "لغو شد" else "Cancelled")
+                    }
+                    throw e
+                } catch (e: Exception) {
+                    val clean = sanitizeSensitiveMessage(e.localizedMessage, 120).ifBlank { "Export failed" }
+                    updateQueueJob(nextJob.id) {
+                        it.copy(status = PdfJobStatus.FAILED, errorMessage = clean, stageLabel = clean)
+                    }
+                    _pipelineState.value = PipelineLiveState(stage = PipelineStage.FAILED, headline = clean)
+                } finally {
+                    queueMutex.withLock { pendingQueuedPayloads.remove(nextJob.id) }
+                }
+            }
+        }
+    }
+
+    private fun updateQueueJob(jobId: String, transform: (PdfQueueJob) -> PdfQueueJob) {
+        _pdfJobQueue.value = _pdfJobQueue.value.map { if (it.id == jobId) transform(it) else it }
+    }
+
+    fun cancelPdfQueueJob(jobId: String) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        viewModelScope.launch {
+            queueMutex.withLock { pendingQueuedPayloads.remove(jobId) }
+            val wasRunning = _pdfJobQueue.value.firstOrNull { it.id == jobId }?.status == PdfJobStatus.RUNNING
+            updateQueueJob(jobId) {
+                it.copy(status = PdfJobStatus.CANCELLED, stageLabel = if (isFa) "لغو شد" else "Cancelled")
+            }
+            if (wasRunning) {
+                pdfQueueJobWorker?.cancel()
+            }
+        }
+    }
+
+    fun dismissPdfQueueJob(jobId: String) {
+        _pdfJobQueue.value = _pdfJobQueue.value.filterNot { it.id == jobId }
+    }
+
+    fun regenerateExportRecord(
+        record: ExportRecord,
+        onExported: (ExportRecord) -> Unit = {}
+    ) {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        viewModelScope.launch {
+            val loadedProj = if (_currentProject.value.id == record.projectId) {
+                _currentProject.value
+            } else {
+                repository.loadProject(record.projectId)
+                    ?: recentProjects.value.firstOrNull { it.id == record.projectId }
+            }
+            if (loadedProj == null || loadedProj.sections.isEmpty()) {
+                _taskState.value = TaskUiState.Error(
+                    if (isFa) "پروژه اصلی این PDF برای بازساخت در دسترس نیست."
+                    else "Source project for this PDF is no longer available."
+                )
+                return@launch
+            }
+            val inferredMode = when {
+                record.formatLabel.contains("Compact", ignoreCase = true) ||
+                    record.formatLabel.contains("خلاصه") -> PdfDocumentLayoutMode.COMPACT_EXAM_NOTES
+                record.formatLabel.contains("Illustrated", ignoreCase = true) ||
+                    record.formatLabel.contains("مصور") -> PdfDocumentLayoutMode.ILLUSTRATED_REPORT
+                else -> loadedProj.settings.pdfLayoutMode
+            }
+            enqueuePdfBuildJob(mode = inferredMode, projectOverride = loadedProj, onComplete = onExported)
+        }
+    }
+
+    private suspend fun renderAndSavePdfRecord(
+        proj: HiradiaProject,
+        mode: PdfDocumentLayoutMode
+    ): ExportRecord {
+        val isFa = uiLanguage.value == UiLanguage.FA
+        val res = pdfExporter.exportByLayoutMode(proj, mode)
+        val shortBadge = when (mode) {
+            PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> if (isFa) "PDF • جزوه" else "PDF • Handbook"
+            PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> if (isFa) "PDF • خلاصه" else "PDF • Compact"
+            PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> if (isFa) "PDF • مصور" else "PDF • Illustrated"
+        }
+        val record = ExportRecord(
+            id = UUID.randomUUID().toString(),
+            projectId = proj.id,
+            projectTitle = proj.title,
+            formatLabel = shortBadge,
+            mimeType = "application/pdf",
+            filePath = res.file.absolutePath,
+            fileName = res.file.name,
+            fileSizeBytes = res.compressedSizeBytes,
+            originalSizeBytes = res.originalSizeBytes,
+            compressionSavedPercent = res.savedPercent
+        )
+        repository.saveExportRecord(record)
+        return record
+    }
+
+    private fun postPdfReadyNotification(record: ExportRecord) {
+        val ctx = getApplication<Application>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        runCatching {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channelId = "hiradia_pdf_ready"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.createNotificationChannel(
+                    NotificationChannel(channelId, "HIRADIA PDF Exports", NotificationManager.IMPORTANCE_DEFAULT)
+                )
+            }
+            val intent = Intent(ctx, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            }
+            val pi = PendingIntent.getActivity(ctx, record.id.hashCode(), intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            val isFa = uiLanguage.value == UiLanguage.FA
+            val title = if (isFa) "PDF آماده است: ${record.projectTitle}" else "PDF Ready: ${record.projectTitle}"
+            val sizeStr = documentProcessor.formatSize(record.fileSizeBytes)
+            val body = if (isFa) "${record.fileName} ($sizeStr)" else "${record.fileName} ($sizeStr)"
+            val notif = NotificationCompat.Builder(ctx, channelId)
+                .setSmallIcon(R.mipmap.ic_launcher)
+                .setContentTitle(title)
+                .setContentText(body)
+                .setAutoCancel(true)
+                .setContentIntent(pi)
+                .build()
+            nm.notify(record.id.hashCode(), notif)
         }
     }
 

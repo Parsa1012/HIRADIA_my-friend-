@@ -297,8 +297,23 @@ data class ApiKeyEntry(
     val activeModel: String? = null,
     val modelCooldowns: Map<String, Long> = emptyMap(),
     val modelErrors: Map<String, Int> = emptyMap(),
-    val lastUsedAtMs: Long = 0L
+    val lastUsedAtMs: Long = 0L,
+    val lastLatencyMs: Long? = null,
+    val avgLatencyMs: Long? = null,
+    val latencySampleCount: Int = 0
 ) {
+    fun withLatencySample(latencyMs: Long?): ApiKeyEntry {
+        val sample = latencyMs?.takeIf { it > 0L } ?: return this
+        val prevCount = latencySampleCount.coerceAtLeast(0)
+        val prevAvg = avgLatencyMs ?: sample
+        val nextCount = prevCount + 1
+        val nextAvg = ((prevAvg * prevCount) + sample) / nextCount
+        return copy(
+            lastLatencyMs = sample,
+            avgLatencyMs = nextAvg,
+            latencySampleCount = nextCount
+        )
+    }
     fun maskedKey(): String = maskApiKey(apiKey)
 
     fun effectiveModelChain(defaultPrimary: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL): List<String> =
@@ -772,17 +787,43 @@ class ApiKeyPoolManager(
         persistToVault(next)
     }
 
+    suspend fun resetKeyCooldown(id: String) = mutex.withLock {
+        val next = _keys.value.map { entry ->
+            if (entry.id == id && entry.isEnabled) {
+                entry.copy(
+                    status = ApiKeyStatus.READY,
+                    cooldownUntilMs = 0L,
+                    quotaResetAtMs = 0L,
+                    windowStartMs = 0L,
+                    windowRequestCount = 0,
+                    consecutiveErrors = 0,
+                    modelCooldowns = emptyMap(),
+                    modelErrors = emptyMap(),
+                    activeModel = entry.modelPriorityChain.firstOrNull(),
+                    lastError = null
+                )
+            } else entry
+        }
+        _keys.value = next
+        persistToVault(next)
+    }
+
     suspend fun setKeyTesting(id: String) = mutex.withLock {
         _keys.value = _keys.value.map {
             if (it.id == id) it.copy(status = ApiKeyStatus.TESTING, lastError = null) else it
         }
     }
 
-    suspend fun recordTestResult(id: String, valid: Boolean, message: String? = null) = mutex.withLock {
+    suspend fun recordTestResult(
+        id: String,
+        valid: Boolean,
+        message: String? = null,
+        latencyMs: Long? = null
+    ) = mutex.withLock {
         val cleanError = sanitizeSensitiveMessage(message, 140).ifBlank { "خطا در تست اعتبار کلید" }
         val next = _keys.value.map { entry ->
             if (entry.id == id) {
-                entry.copy(
+                val baseUpdated = entry.copy(
                     status = if (valid) ApiKeyStatus.READY else ApiKeyStatus.INVALID,
                     cooldownUntilMs = 0L,
                     quotaResetAtMs = 0L,
@@ -791,6 +832,7 @@ class ApiKeyPoolManager(
                     modelErrors = if (valid) emptyMap() else entry.modelErrors,
                     lastError = if (valid) null else cleanError
                 )
+                if (valid) baseUpdated.withLatencySample(latencyMs) else baseUpdated
             } else entry
         }
         _keys.value = next
@@ -1009,7 +1051,7 @@ class ApiKeyPoolManager(
         }
     }
 
-    suspend fun markSuccess(id: String) = mutex.withLock {
+    suspend fun markSuccess(id: String, latencyMs: Long? = null) = mutex.withLock {
         val now = clockMs()
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
@@ -1026,12 +1068,16 @@ class ApiKeyPoolManager(
                     consecutiveErrors = 0,
                     lastError = null,
                     successCount = entry.successCount + 1
-                )
+                ).withLatencySample(latencyMs)
             } else entry
         }
     }
 
-    suspend fun markSuccessForModel(id: String, modelName: String) = mutex.withLock {
+    suspend fun markSuccessForModel(
+        id: String,
+        modelName: String,
+        latencyMs: Long? = null
+    ) = mutex.withLock {
         val now = clockMs()
         _keys.value = _keys.value.map { entry ->
             if (entry.id == id) {
@@ -1053,7 +1099,7 @@ class ApiKeyPoolManager(
                     modelCooldowns = nextModelCooldowns,
                     modelErrors = nextModelErrors,
                     successCount = entry.successCount + 1
-                )
+                ).withLatencySample(latencyMs)
             } else entry
         }
     }

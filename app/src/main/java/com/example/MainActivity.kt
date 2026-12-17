@@ -52,6 +52,7 @@ import androidx.compose.material.icons.automirrored.rounded.HelpOutline
 import androidx.compose.material.icons.rounded.Autorenew
 import androidx.compose.material.icons.rounded.Cancel
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Home
@@ -73,6 +74,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -100,9 +102,12 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
 import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PipelineLiveState
+import com.example.model.PipelineStage
 import com.example.security.configureAppCheck
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.TaskStatusBanner
@@ -113,10 +118,12 @@ import com.example.ui.screens.QualityAndExportScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.screens.UploadAndOutlineScreen
 import com.example.ui.state.HiradiaViewModel
+import com.example.ui.state.TaskUiState
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.HiradiaTheme
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
+import kotlinx.coroutines.delay
 import java.io.File
 
 object HiradiaRoutes {
@@ -172,6 +179,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
     val selectedSectionIndex by viewModel.selectedSectionIndex.collectAsStateWithLifecycle()
     val taskState by viewModel.taskState.collectAsStateWithLifecycle()
     val analysisStatus by viewModel.analysisStatus.collectAsStateWithLifecycle()
+    val pipelineState by viewModel.pipelineState.collectAsStateWithLifecycle()
+    val pdfJobQueue by viewModel.pdfJobQueue.collectAsStateWithLifecycle()
     val apiKeys by viewModel.apiKeys.collectAsStateWithLifecycle()
     val executionConfig by viewModel.executionConfig.collectAsStateWithLifecycle()
     val isTestingAllKeys by viewModel.isTestingAllKeys.collectAsStateWithLifecycle()
@@ -308,10 +317,22 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     TopToolbarAnalysisProgressStrip(
                         status = analysisStatus,
-                        onOpenAnalyze = { navigateTo(HiradiaRoutes.ANALYZE) },
+                        pipelineState = pipelineState,
+                        taskState = taskState,
+                        uiLanguage = uiLanguage,
+                        onOpenAnalyze = {
+                            navigateTo(
+                                if (pipelineState.stage == PipelineStage.GENERATING_SECTIONS || pipelineState.stage == PipelineStage.FETCHING_DIAGRAMS) {
+                                    HiradiaRoutes.STUDIO
+                                } else {
+                                    HiradiaRoutes.ANALYZE
+                                }
+                            )
+                        },
                         onPause = { viewModel.pauseScientificAnalysis() },
                         onResume = { viewModel.resumeScientificAnalysis() },
-                        onCancel = { viewModel.cancelActiveTask() }
+                        onCancel = { viewModel.cancelActiveTask() },
+                        onAutoCompleteDismiss = { viewModel.dismissCompletedProgressPopup() }
                     )
                 }
             },
@@ -351,10 +372,10 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxSize()) {
-                    // Suppress duplicate floating banner when the top toolbar strip already shows active analysis
+                    // Suppress duplicate floating banner when the top toolbar strip already shows active/completed progress
                     TaskStatusBanner(
                         taskState = taskState,
-                        suppressRunningBanner = analysisStatus.isRunning || analysisStatus.isPausedByUser,
+                        suppressRunningBanner = true,
                         onCancel = { viewModel.cancelActiveTask() },
                         onDismiss = { viewModel.clearTaskState() }
                     )
@@ -369,8 +390,10 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                             composable(HiradiaRoutes.DASHBOARD) {
                                 DashboardScreen(
                                     uiLanguage = uiLanguage,
+                                    currentProject = currentProject,
                                     recentProjects = recentProjects,
                                     exportHistory = exportHistory,
+                                    pdfJobQueue = pdfJobQueue,
                                     readyApiKeysCount = apiKeys.count { it.isAvailableAt() },
                                     totalApiKeysCount = apiKeys.size,
                                     activeModelName = executionConfig.primaryModel,
@@ -387,6 +410,22 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                         )
                                     },
                                     onDeleteProject = { viewModel.deleteProject(it) },
+                                    onSelectStudyProfile = { viewModel.applyStudyProfile(it) },
+                                    onQuickStartGeneratePdf = { profile ->
+                                        viewModel.quickStartGeneratePdf(profile) {
+                                            navigateTo(HiradiaRoutes.STUDIO)
+                                        }
+                                    },
+                                    onSaveRecordToDevice = { rec ->
+                                        pendingSaveRecord = rec
+                                        createDocLauncher.launch(rec.fileName)
+                                    },
+                                    onShareRecord = shareExportRecord,
+                                    onRegenerateRecord = { rec ->
+                                        viewModel.regenerateExportRecord(rec) {
+                                            navigateTo(HiradiaRoutes.EXPORT)
+                                        }
+                                    },
                                     onNavigateSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
                                     onNavigateStudio = { navigateTo(HiradiaRoutes.STUDIO) },
                                     onNavigateExport = { navigateTo(HiradiaRoutes.EXPORT) },
@@ -399,6 +438,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     documentProcessor = viewModel.documentProcessor,
                                     uiLanguage = uiLanguage,
                                     analysisStatus = analysisStatus,
+                                    pipelineState = pipelineState,
                                     onProjectTitleChange = { viewModel.updateProjectTitle(it) },
                                     onPickFiles = launchDocumentPicker,
                                     onRemoveDoc = { viewModel.removeDocument(it) },
@@ -407,6 +447,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onResumeAnalysis = { viewModel.resumeScientificAnalysis() },
                                     onCancelAnalysis = { viewModel.cancelActiveTask() },
                                     onOpenApiKeysSettings = { navigateTo(HiradiaRoutes.SETTINGS) },
+                                    onSelectStudyProfile = { viewModel.applyStudyProfile(it) },
                                     onUpdateSection = { viewModel.updateOutlineSection(it) },
                                     onAddSection = { viewModel.addOutlineSection() },
                                     onRemoveSection = { viewModel.removeOutlineSection(it) },
@@ -432,6 +473,7 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     executionConfig = executionConfig,
                                     isTestingAllKeys = isTestingAllKeys,
                                     onUpdateSettings = { viewModel.updateSettings(it) },
+                                    onSelectStudyProfile = { viewModel.applyStudyProfile(it) },
                                     onToggleUiLanguage = { viewModel.toggleUiLanguage() },
                                     onToggleDarkMode = { viewModel.setDarkMode(it) },
                                     onApplyPreset = { viewModel.applyEnginePreset(it) },
@@ -445,7 +487,8 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     onRemoveApiKey = { viewModel.removeApiKey(it) },
                                     onTestApiKey = { viewModel.testApiKey(it) },
                                     onTestAllApiKeys = { viewModel.testAllApiKeys() },
-                                    onClearCooldowns = { viewModel.clearKeyCooldowns() }
+                                    onClearCooldowns = { viewModel.clearKeyCooldowns() },
+                                    onResetKeyCooldown = { viewModel.resetSingleKeyCooldown(it) }
                                 )
                             }
                             composable(HiradiaRoutes.STUDIO) {
@@ -480,20 +523,26 @@ private fun HiradiaAppShell(viewModel: HiradiaViewModel) {
                                     project = currentProject,
                                     uiLanguage = uiLanguage,
                                     exportHistory = exportHistory,
+                                    pdfJobQueue = pdfJobQueue,
                                     documentProcessor = viewModel.documentProcessor,
                                     onRunQualityControl = { viewModel.runQualityControl() },
                                     onJumpToSection = { idx ->
                                         viewModel.selectSection(idx)
                                         navigateTo(HiradiaRoutes.STUDIO)
                                     },
+                                    onUpdateSettings = { viewModel.updateSettings(it) },
                                     onExportHandbookPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.EDITORIAL_HANDBOOK) },
                                     onExportCompactPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.COMPACT_EXAM_NOTES) },
                                     onExportIllustratedPdf = { viewModel.exportPdf(PdfDocumentLayoutMode.ILLUSTRATED_REPORT) },
+                                    onQueueBackgroundPdf = { mode -> viewModel.enqueuePdfBuildJob(mode) },
+                                    onCancelPdfJob = { viewModel.cancelPdfQueueJob(it) },
+                                    onDismissPdfJob = { viewModel.dismissPdfQueueJob(it) },
                                     onSaveRecordToDevice = { rec ->
                                         pendingSaveRecord = rec
                                         createDocLauncher.launch(rec.fileName)
                                     },
                                     onShareRecord = shareExportRecord,
+                                    onRegenerateRecord = { rec -> viewModel.regenerateExportRecord(rec) },
                                     onDeleteExportRecord = { viewModel.deleteExportRecord(it) }
                                 )
                             }
@@ -552,11 +601,8 @@ private fun HiradiaEditorialTopBar(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
-                val verFa = BuildConfig.VERSION_NAME.map { ch ->
-                    if (ch in '0'..'9') ('۰' + (ch - '0')) else ch
-                }.joinToString("")
                 Text(
-                    text = if (isFa) "کارگاه هوشمند جزوه و PDF علمی • نسخه $verFa" else "Academic PDF Studio • v${BuildConfig.VERSION_NAME}",
+                    text = if (isFa) "استودیو PDF • ${BidiUtils.isolateLtr("v${BuildConfig.VERSION_NAME}")}" else "PDF Studio • v${BuildConfig.VERSION_NAME}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.secondary,
                     maxLines = 1,
@@ -765,30 +811,95 @@ private fun FloatingCapsuleBottomBar(
 @Composable
 private fun TopToolbarAnalysisProgressStrip(
     status: AnalysisLiveStatus,
+    pipelineState: PipelineLiveState,
+    taskState: TaskUiState,
+    uiLanguage: UiLanguage,
     onOpenAnalyze: () -> Unit,
     onPause: () -> Unit,
     onResume: () -> Unit,
-    onCancel: () -> Unit
+    onCancel: () -> Unit,
+    onAutoCompleteDismiss: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
+    val isFa = uiLanguage == UiLanguage.FA
+    val isPaused = status.isPausedByUser || pipelineState.isPaused
+    val isPipelineMultiStage = pipelineState.stage != PipelineStage.IDLE &&
+        pipelineState.stage != PipelineStage.EXTRACTING_OUTLINE &&
+        pipelineState.stage != PipelineStage.CANCELLED &&
+        pipelineState.stage != PipelineStage.FAILED
+
+    val useAnalysisMetrics = (status.isRunning || status.isPausedByUser) && !isPipelineMultiStage
+    val pct = when {
+        pipelineState.stage == PipelineStage.COMPLETED -> 100
+        isPipelineMultiStage -> (pipelineState.overallProgress * 100).toInt().coerceIn(0, 100)
+        useAnalysisMetrics -> status.progressPercent.coerceIn(0, 100)
+        taskState is TaskUiState.Running -> ((taskState.progress ?: 0f) * 100).toInt().coerceIn(0, 100)
+        else -> 0
+    }
+
+    val isWorkActive = status.isRunning || isPaused || pipelineState.isActive || taskState is TaskUiState.Running
+    val isDone100 = !isPaused && !status.isPausedRetrying && (
+        pipelineState.stage == PipelineStage.COMPLETED ||
+            (isWorkActive && pct >= 100)
+        )
+
+    var dismissedAfter100 by remember { mutableStateOf(false) }
+    LaunchedEffect(isDone100, pct, isPaused, isWorkActive) {
+        if (!isWorkActive && pipelineState.stage != PipelineStage.COMPLETED) {
+            dismissedAfter100 = false
+        } else if (pct < 100 || isPaused) {
+            dismissedAfter100 = false
+        } else if (isDone100) {
+            delay(800L)
+            dismissedAfter100 = true
+            onAutoCompleteDismiss()
+        }
+    }
+
+    val showStrip = !dismissedAfter100 && (isWorkActive || pipelineState.stage == PipelineStage.COMPLETED)
+
     AnimatedVisibility(
-        visible = status.isRunning || status.isPausedByUser,
+        visible = showStrip,
         enter = fadeIn() + expandVertically(),
         exit = fadeOut() + shrinkVertically()
     ) {
         Surface(
-            color = if (status.isPausedByUser) MaterialTheme.colorScheme.surfaceVariant
-            else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+            color = when {
+                isDone100 -> ScientificSuccess.copy(alpha = 0.14f)
+                isPaused -> MaterialTheme.colorScheme.surfaceVariant
+                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.88f)
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("toolbar_live_progress_strip")
         ) {
             Column(modifier = Modifier.fillMaxWidth()) {
+                val doneUnits = when {
+                    useAnalysisMetrics -> status.completedUnits
+                    pipelineState.totalUnits > 0 -> pipelineState.currentUnit
+                    else -> 0
+                }
+                val totalUnits = when {
+                    useAnalysisMetrics -> status.totalUnits
+                    pipelineState.totalUnits > 0 -> pipelineState.totalUnits
+                    else -> 0
+                }
+                val stageText = when {
+                    isDone100 -> if (isFa) "تکمیل شد (۱۰۰٪)" else "Completed (100%)"
+                    useAnalysisMetrics -> status.stage
+                    pipelineState.headline.isNotBlank() -> pipelineState.headline
+                    taskState is TaskUiState.Running -> taskState.message
+                    else -> pipelineState.stage.name
+                }
+                val modelName = if (useAnalysisMetrics) status.currentModel else ""
+                val etaSec = if (useAnalysisMetrics) status.estimatedRemainingSec else pipelineState.estimatedRemainingSec
+
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp)
                 ) {
-                    // Isolated clickable area for navigating to outline/analysis so inner action buttons never clash
+                    // Isolated clickable area for navigating to outline/studio so inner action buttons never clash
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -800,73 +911,96 @@ private fun TopToolbarAnalysisProgressStrip(
                     ) {
                         Icon(
                             imageVector = when {
+                                isDone100 -> Icons.Rounded.CheckCircle
                                 status.isPausedRetrying -> Icons.Rounded.Autorenew
-                                status.isPausedByUser -> Icons.Rounded.Pause
+                                isPaused -> Icons.Rounded.Pause
                                 else -> Icons.Rounded.Speed
                             },
                             contentDescription = null,
-                            tint = if (status.isPausedRetrying || status.isPausedByUser) ScientificWarning else MaterialTheme.colorScheme.primary,
+                            tint = when {
+                                isDone100 -> ScientificSuccess
+                                status.isPausedRetrying || isPaused -> ScientificWarning
+                                else -> MaterialTheme.colorScheme.primary
+                            },
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column(modifier = Modifier.weight(1f)) {
+                            val unitPart = if (totalUnits > 0 && !isDone100) " • $doneUnits/$totalUnits" else ""
                             Text(
-                                text = "${status.progressPercent}% • ${status.completedUnits}/${status.totalUnits.coerceAtLeast(1)} • ${status.stage}",
+                                text = "$pct%$unitPart • $stageText",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
+                                color = if (isDone100) ScientificSuccess else MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            val etaPart = status.estimatedRemainingSec?.takeIf { status.isRunning && it > 0 }?.let { " • ~${it}s" }.orEmpty()
-                            val workerPart = if (status.activeWorkersCount > 0) " • ${status.activeWorkersCount}x" else ""
-                            val keyPart = if (status.currentKeyLabel.isNotBlank()) " • ${status.currentKeyLabel}" else ""
-                            Text(
-                                text = "${status.currentModel}$workerPart$keyPart$etaPart",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (status.isRunning) {
-                            IconButton(onClick = onPause, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Pause,
-                                    contentDescription = "Pause",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        } else if (status.isPausedByUser) {
-                            IconButton(onClick = onResume, modifier = Modifier.size(48.dp)) {
-                                Icon(
-                                    imageVector = Icons.Rounded.PlayArrow,
-                                    contentDescription = "Resume",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
+                            val etaPart = if (!isPaused && !isDone100) etaSec?.takeIf { it > 0 }?.let { " • ~${it}s" }.orEmpty() else ""
+                            val workerPart = if (useAnalysisMetrics && status.activeWorkersCount > 0 && !isPaused) " • ${status.activeWorkersCount}x" else ""
+                            val keyPart = if (useAnalysisMetrics && status.currentKeyLabel.isNotBlank()) " • ${status.currentKeyLabel}" else ""
+                            val isoModel = if (modelName.isNotBlank()) {
+                                if (isFa) BidiUtils.isolateLtr(modelName) else modelName
+                            } else if (isPaused) {
+                                if (isFa) "متوقف‌شده — آماده ادامه" else "Paused — ready to resume"
+                            } else ""
+                            val subLine = "$isoModel$workerPart$keyPart$etaPart".trimStart(' ', '•')
+                            if (subLine.isNotBlank()) {
+                                Text(
+                                    text = subLine,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
-                        IconButton(onClick = onCancel, modifier = Modifier.size(48.dp)) {
-                            Icon(
-                                imageVector = Icons.Rounded.Cancel,
-                                contentDescription = "Cancel",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
+                    }
+                    if (!isDone100) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            if (isPaused) {
+                                IconButton(
+                                    onClick = onResume,
+                                    modifier = Modifier.size(48.dp).testTag("toolbar_resume_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = strings.resumeOperation,
+                                        tint = ScientificSuccess,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            } else {
+                                IconButton(
+                                    onClick = onPause,
+                                    modifier = Modifier.size(48.dp).testTag("toolbar_pause_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Pause,
+                                        contentDescription = strings.pauseOperation,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                            IconButton(
+                                onClick = onCancel,
+                                modifier = Modifier.size(48.dp).testTag("toolbar_cancel_button")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Cancel,
+                                    contentDescription = strings.cancelOperation,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
                 }
-                if (status.totalUnits > 0) {
-                    LinearProgressIndicator(
-                        progress = { (status.completedUnits.toFloat() / status.totalUnits.toFloat()).coerceIn(0.03f, 1f) },
-                        modifier = Modifier.fillMaxWidth().clip(CircleShape)
-                    )
-                } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                }
+                LinearProgressIndicator(
+                    progress = { (pct / 100f).coerceIn(0.03f, 1f) },
+                    color = if (isDone100) ScientificSuccess else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                )
             }
         }
     }

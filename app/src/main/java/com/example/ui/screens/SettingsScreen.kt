@@ -1,5 +1,10 @@
 package com.example.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,6 +33,8 @@ import androidx.compose.material.icons.rounded.AutoStories
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Palette
@@ -43,6 +50,10 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -52,6 +63,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
 import com.example.model.ImageStrategy
@@ -59,6 +71,7 @@ import com.example.model.PdfCompressionLevel
 import com.example.model.PdfDocumentLayoutMode
 import com.example.model.PresentationStyle
 import com.example.model.ProjectSettings
+import com.example.model.StudyProfile
 import com.example.model.WritingStyle
 import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyEntry
@@ -66,6 +79,7 @@ import com.example.security.EnginePreset
 import com.example.security.KeySelectionMode
 import com.example.ui.components.AiEngineConfigSection
 import com.example.ui.components.ApiKeyPoolSection
+import com.example.ui.components.StudyProfileSelectorCard
 import com.example.ui.components.parseHexColor
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -78,6 +92,7 @@ fun SettingsScreen(
     executionConfig: AiExecutionConfig,
     isTestingAllKeys: Boolean = false,
     onUpdateSettings: (ProjectSettings) -> Unit,
+    onSelectStudyProfile: (StudyProfile) -> Unit = {},
     onToggleUiLanguage: () -> Unit,
     onToggleDarkMode: (Boolean) -> Unit,
     onApplyPreset: (EnginePreset) -> Unit,
@@ -91,10 +106,12 @@ fun SettingsScreen(
     onRemoveApiKey: (String) -> Unit,
     onTestApiKey: (String) -> Unit,
     onTestAllApiKeys: () -> Unit = {},
-    onClearCooldowns: () -> Unit
+    onClearCooldowns: () -> Unit,
+    onResetKeyCooldown: (String) -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
     val isFa = uiLanguage == UiLanguage.FA
+    var advancedExpanded by remember { mutableStateOf(false) }
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -110,15 +127,15 @@ fun SettingsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = if (isFa) "پیکربندی ۷ مدل جمنای، استخر کلیدها، تصاویر وب و فشرده‌سازی خودکار PDF"
-                        else "Configure 7 Gemini models, API key pool, web visuals & automatic PDF compression",
+                        text = if (isFa) "پروفایل هوشمند مطالعه، مدیریت کلیدهای API و تنظیمات پیشرفته موتور"
+                        else "Smart study profiles, API key diagnostics & advanced engine configuration",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // App Interface Preferences
+            // 1. Interface & Theme
             item {
                 SettingsGroupCard(
                     title = if (isFa) "تنظیمات ظاهری و زبان برنامه" else "Interface & Theme",
@@ -144,24 +161,23 @@ fun SettingsScreen(
                         FilterChip(
                             selected = true,
                             onClick = onToggleUiLanguage,
-                            label = { Text(uiLanguage.label) }
+                            label = { Text(uiLanguage.label) },
+                            modifier = Modifier.heightIn(min = 48.dp)
                         )
                     }
                 }
             }
 
-            // Smart Engine Presets, 7-Model Choice & Key Mode
+            // 2. Smart Study Goal Profiles (1-Tap)
             item {
-                AiEngineConfigSection(
-                    config = executionConfig,
+                StudyProfileSelectorCard(
+                    activeProfile = settings.studyProfile,
                     uiLanguage = uiLanguage,
-                    onApplyPreset = onApplyPreset,
-                    onSelectModel = onSelectPrimaryModel,
-                    onSelectKeyMode = onSelectKeyMode
+                    onSelectProfile = onSelectStudyProfile
                 )
             }
 
-            // Multi-API Key Pool Manager (Priority, Status, Test, Toggle)
+            // 3. Multi-API Key Pool Manager & Actionable Health Diagnostics
             item {
                 ApiKeyPoolSection(
                     apiKeys = apiKeys,
@@ -176,101 +192,12 @@ fun SettingsScreen(
                     onRemoveKey = onRemoveApiKey,
                     onTestKey = onTestApiKey,
                     onTestAllKeys = onTestAllApiKeys,
-                    onClearCooldowns = onClearCooldowns
+                    onClearCooldowns = onClearCooldowns,
+                    onResetKeyCooldown = onResetKeyCooldown
                 )
             }
 
-            // PDF Layout Style
-            item {
-                SettingsGroupCard(strings.pdfLayoutLabel, Icons.Rounded.PictureAsPdf) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PdfDocumentLayoutMode.entries.forEach { mode ->
-                            val selected = settings.pdfLayoutMode == mode
-                            Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
-                                else MaterialTheme.colorScheme.surface,
-                                border = BorderStroke(
-                                    width = if (selected) 1.5.dp else 1.dp,
-                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onUpdateSettings(settings.copy(pdfLayoutMode = mode)) }
-                            ) {
-                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = if (isFa) mode.titleFa else mode.titleEn,
-                                        style = MaterialTheme.typography.titleSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
-                                    )
-                                    Text(
-                                        text = if (isFa) mode.subtitleFa else mode.subtitleEn,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Automatic PDF Compression Level
-            item {
-                SettingsGroupCard(strings.pdfCompressionLabel, Icons.Rounded.Compress) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        PdfCompressionLevel.entries.forEach { level ->
-                            FilterChip(
-                                selected = settings.pdfCompressionLevel == level,
-                                onClick = { onUpdateSettings(settings.copy(pdfCompressionLevel = level)) },
-                                label = { Text(if (isFa) level.titleFa else level.titleEn) }
-                            )
-                        }
-                    }
-                    val activeComp = settings.pdfCompressionLevel
-                    Text(
-                        text = if (isFa) {
-                            "فشرده‌سازی خودکار فعال: حداکثر ابعاد تصویر ${activeComp.maxImageDim}px • کیفیت JPEG ${activeComp.jpegQuality}% • بهینه‌سازی خودکار حجم هر صفحه A4"
-                        } else {
-                            "Auto compression active: max ${activeComp.maxImageDim}px raster, ${activeComp.jpegQuality}% JPEG quality, ~${activeComp.targetMaxKbPerPage} KB/page target"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-
-            item {
-                SettingsGroupCard(strings.contentLevelLabel, Icons.Rounded.Tune) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ContentLevel.entries.forEach { item ->
-                            FilterChip(
-                                selected = settings.contentLevel == item,
-                                onClick = { onUpdateSettings(settings.copy(contentLevel = item)) },
-                                label = { Text(if (isFa) item.titleFa else item.titleEn) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            item {
-                SettingsGroupCard(strings.writingStyleLabel, Icons.Rounded.AutoStories) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        WritingStyle.entries.forEach { item ->
-                            FilterChip(
-                                selected = settings.writingStyle == item,
-                                onClick = { onUpdateSettings(settings.copy(writingStyle = item)) },
-                                label = { Text(if (isFa) item.titleFa else item.titleEn) }
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Mini Visual Preview Cards for A4 PDF Themes
+            // 4. Visual PDF Color Palette
             item {
                 SettingsGroupCard(strings.presentationThemeLabel, Icons.Rounded.Palette) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -286,6 +213,7 @@ fun SettingsScreen(
                                 ),
                                 modifier = Modifier
                                     .width(156.dp)
+                                    .heightIn(min = 48.dp)
                                     .clickable { onUpdateSettings(settings.copy(presentationStyle = style)) }
                             ) {
                                 Column(
@@ -352,56 +280,214 @@ fun SettingsScreen(
                 }
             }
 
-            // Web Photos + AI Illustrations Strategy
+            // 5. Progressive Disclosure: Advanced Engine, Compression & Academic Knobs Accordion
             item {
-                SettingsGroupCard(strings.imageStrategyLabel, Icons.Rounded.Image) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ImageStrategy.entries.forEach { strat ->
-                            FilterChip(
-                                selected = settings.imageStrategy == strat,
-                                onClick = { onUpdateSettings(settings.copy(imageStrategy = strat)) },
-                                label = { Text(if (isFa) strat.titleFa else strat.titleEn) }
+                Card(
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = if (advancedExpanded) MaterialTheme.colorScheme.primary.copy(alpha = 0.45f) else MaterialTheme.colorScheme.outlineVariant
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { advancedExpanded = !advancedExpanded }
+                                .padding(horizontal = 4.dp)
+                                .testTag("advanced_settings_accordion")
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Rounded.Tune, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                                    }
+                                }
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = strings.advancedSettingsTitle,
+                                        style = MaterialTheme.typography.titleMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "${strings.advancedSettingsSubtitle} • ${BidiUtils.isolateLtr(executionConfig.primaryModel)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (advancedExpanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                                contentDescription = strings.advancedSettingsTitle,
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         }
-                    }
-                    Text(
-                        text = if (isFa) {
-                            "در حالت ترکیبی، برنامه تصاویر واقعی علمی را از Wikimedia و Wikipedia جستجو کرده و در کنار تصویرسازی هوش مصنوعی در PDF قرار می‌دهد."
-                        } else {
-                            "Hybrid mode blends real scientific photography from Wikimedia Commons/Wikipedia with Gemini AI diagrams."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
 
-            item {
-                SettingsGroupCard(strings.deckLanguageLabel, Icons.Rounded.Language) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        DeckLanguage.entries.forEach { lang ->
-                            FilterChip(
-                                selected = settings.deckLanguage == lang,
-                                onClick = { onUpdateSettings(settings.copy(deckLanguage = lang)) },
-                                label = { Text(if (isFa) lang.titleFa else lang.titleEn) }
-                            )
+                        AnimatedVisibility(
+                            visible = advancedExpanded,
+                            enter = fadeIn() + expandVertically(),
+                            exit = fadeOut() + shrinkVertically()
+                        ) {
+                            Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                                AiEngineConfigSection(
+                                    config = executionConfig,
+                                    uiLanguage = uiLanguage,
+                                    onApplyPreset = onApplyPreset,
+                                    onSelectModel = onSelectPrimaryModel,
+                                    onSelectKeyMode = onSelectKeyMode
+                                )
+
+                                // Deep PDF Layout Style
+                                SettingsGroupCard(strings.pdfLayoutLabel, Icons.Rounded.PictureAsPdf) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PdfDocumentLayoutMode.entries.forEach { mode ->
+                                            val selected = settings.pdfLayoutMode == mode
+                                            Surface(
+                                                shape = RoundedCornerShape(14.dp),
+                                                color = if (selected) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                                else MaterialTheme.colorScheme.surface,
+                                                border = BorderStroke(
+                                                    width = if (selected) 1.5.dp else 1.dp,
+                                                    color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                                                ),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .clickable { onUpdateSettings(settings.copy(pdfLayoutMode = mode)) }
+                                            ) {
+                                                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                                    Text(
+                                                        text = if (isFa) mode.titleFa else mode.titleEn,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                    Text(
+                                                        text = if (isFa) mode.subtitleFa else mode.subtitleEn,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // Deep Compression Knobs (px / JPEG % / target KB per page)
+                                SettingsGroupCard(strings.pdfCompressionLabel, Icons.Rounded.Compress) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        PdfCompressionLevel.entries.forEach { level ->
+                                            FilterChip(
+                                                selected = settings.pdfCompressionLevel == level,
+                                                onClick = { onUpdateSettings(settings.copy(pdfCompressionLevel = level)) },
+                                                label = { Text(if (isFa) level.titleFa else level.titleEn) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                    val activeComp = settings.pdfCompressionLevel
+                                    Text(
+                                        text = if (isFa) {
+                                            "مشخصات فشرده‌سازی: حداکثر ابعاد ${BidiUtils.isolateLtr("${activeComp.maxImageDim}px")} • کیفیت ${BidiUtils.isolateLtr("JPEG ${activeComp.jpegQuality}%")} • هدف ${BidiUtils.isolateLtr("~${activeComp.targetMaxKbPerPage}KB/page")}"
+                                        } else {
+                                            "Compression spec: max ${activeComp.maxImageDim}px raster, ${activeComp.jpegQuality}% JPEG quality, ~${activeComp.targetMaxKbPerPage} KB/page target"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                SettingsGroupCard(strings.contentLevelLabel, Icons.Rounded.Tune) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ContentLevel.entries.forEach { item ->
+                                            FilterChip(
+                                                selected = settings.contentLevel == item,
+                                                onClick = { onUpdateSettings(settings.copy(contentLevel = item)) },
+                                                label = { Text(if (isFa) item.titleFa else item.titleEn) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupCard(strings.writingStyleLabel, Icons.Rounded.AutoStories) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        WritingStyle.entries.forEach { item ->
+                                            FilterChip(
+                                                selected = settings.writingStyle == item,
+                                                onClick = { onUpdateSettings(settings.copy(writingStyle = item)) },
+                                                label = { Text(if (isFa) item.titleFa else item.titleEn) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupCard(strings.imageStrategyLabel, Icons.Rounded.Image) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        ImageStrategy.entries.forEach { strat ->
+                                            FilterChip(
+                                                selected = settings.imageStrategy == strat,
+                                                onClick = { onUpdateSettings(settings.copy(imageStrategy = strat)) },
+                                                label = { Text(if (isFa) strat.titleFa else strat.titleEn) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = if (isFa) {
+                                            "در حالت ترکیبی، تصاویر واقعی علمی از Wikimedia و Wikipedia در کنار دیاگرام‌های AI در PDF قرار می‌گیرند."
+                                        } else {
+                                            "Hybrid mode blends real scientific photography from Wikimedia Commons/Wikipedia with Gemini AI diagrams."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                SettingsGroupCard(strings.deckLanguageLabel, Icons.Rounded.Language) {
+                                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        DeckLanguage.entries.forEach { lang ->
+                                            FilterChip(
+                                                selected = settings.deckLanguage == lang,
+                                                onClick = { onUpdateSettings(settings.copy(deckLanguage = lang)) },
+                                                label = { Text(if (isFa) lang.titleFa else lang.titleEn) },
+                                                modifier = Modifier.heightIn(min = 48.dp)
+                                            )
+                                        }
+                                    }
+                                }
+
+                                SettingsGroupCard(strings.additionalOptionsLabel, Icons.Rounded.CheckCircle) {
+                                    SettingSwitchRow(if (isFa) "واژه‌نامه علمی" else "Include Glossary", settings.includeGlossary, { onUpdateSettings(settings.copy(includeGlossary = it)) })
+                                    SettingSwitchRow(if (isFa) "تعاریف علمی دقیق" else "Include Definitions", settings.includeDefinitions, { onUpdateSettings(settings.copy(includeDefinitions = it)) })
+                                    SettingSwitchRow(if (isFa) "جداول مقایسه‌ای" else "Include Comparison Tables", settings.includeComparisonTables, { onUpdateSettings(settings.copy(includeComparisonTables = it)) })
+                                    SettingSwitchRow(if (isFa) "فلوچارت و مراحل فرآیند" else "Include Process Flowcharts", settings.includeFlowcharts, { onUpdateSettings(settings.copy(includeFlowcharts = it)) })
+                                    SettingSwitchRow(if (isFa) "اهداف یادگیری" else "Include Learning Objectives", settings.includeObjectives, { onUpdateSettings(settings.copy(includeObjectives = it)) })
+                                    SettingSwitchRow(if (isFa) "بخش جمع‌بندی نهایی" else "Include Summary Section", settings.includeSummary, { onUpdateSettings(settings.copy(includeSummary = it)) })
+                                    SettingSwitchRow(if (isFa) "شماره صفحه در PDF" else "Include PDF Page Numbers", settings.includePageNumbers, { onUpdateSettings(settings.copy(includePageNumbers = it)) })
+                                    SettingSwitchRow(if (isFa) "فهرست مراجع" else "Include References", settings.includeReferences, { onUpdateSettings(settings.copy(includeReferences = it)) })
+                                    SettingSwitchRow(if (isFa) "کپشن علمی تصاویر" else "Include Scientific Captions", settings.includeCaptions, { onUpdateSettings(settings.copy(includeCaptions = it)) })
+                                    SettingSwitchRow(if (isFa) "اصطلاحات لاتین و علمی" else "Include Latin Terminology", settings.includeLatinTerms, { onUpdateSettings(settings.copy(includeLatinTerms = it)) })
+                                }
+                            }
                         }
                     }
-                }
-            }
-
-            item {
-                SettingsGroupCard(strings.additionalOptionsLabel, Icons.Rounded.CheckCircle) {
-                    SettingSwitchRow(if (isFa) "واژه‌نامه علمی" else "Include Glossary", settings.includeGlossary, { onUpdateSettings(settings.copy(includeGlossary = it)) })
-                    SettingSwitchRow(if (isFa) "تعاریف علمی دقیق" else "Include Definitions", settings.includeDefinitions, { onUpdateSettings(settings.copy(includeDefinitions = it)) })
-                    SettingSwitchRow(if (isFa) "جداول مقایسه‌ای" else "Include Comparison Tables", settings.includeComparisonTables, { onUpdateSettings(settings.copy(includeComparisonTables = it)) })
-                    SettingSwitchRow(if (isFa) "فلوچارت و مراحل فرآیند" else "Include Process Flowcharts", settings.includeFlowcharts, { onUpdateSettings(settings.copy(includeFlowcharts = it)) })
-                    SettingSwitchRow(if (isFa) "اهداف یادگیری" else "Include Learning Objectives", settings.includeObjectives, { onUpdateSettings(settings.copy(includeObjectives = it)) })
-                    SettingSwitchRow(if (isFa) "بخش جمع‌بندی نهایی" else "Include Summary Section", settings.includeSummary, { onUpdateSettings(settings.copy(includeSummary = it)) })
-                    SettingSwitchRow(if (isFa) "شماره صفحه در PDF" else "Include PDF Page Numbers", settings.includePageNumbers, { onUpdateSettings(settings.copy(includePageNumbers = it)) })
-                    SettingSwitchRow(if (isFa) "فهرست مراجع" else "Include References", settings.includeReferences, { onUpdateSettings(settings.copy(includeReferences = it)) })
-                    SettingSwitchRow(if (isFa) "کپشن علمی تصاویر" else "Include Scientific Captions", settings.includeCaptions, { onUpdateSettings(settings.copy(includeCaptions = it)) })
-                    SettingSwitchRow(if (isFa) "اصطلاحات لاتین و علمی" else "Include Latin Terminology", settings.includeLatinTerms, { onUpdateSettings(settings.copy(includeLatinTerms = it)) })
                 }
             }
         }

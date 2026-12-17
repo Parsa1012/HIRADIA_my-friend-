@@ -84,6 +84,11 @@ class AnalysisCheckpointStore(private val baseDir: File) {
         return File(baseDir, "outline_cache_${safeSig}.json")
     }
 
+    private fun pdfCacheFileFor(cacheKey: String): File {
+        val safeSig = cacheKey.replace(Regex("[^a-zA-Z0-9_-]"), "_")
+        return File(baseDir, "pdf_sections_cache_${safeSig}.json")
+    }
+
     @Synchronized
     fun loadCachedOutline(signature: String): ScientificOutline? {
         val file = cacheFileFor(signature)
@@ -104,7 +109,40 @@ class AnalysisCheckpointStore(private val baseDir: File) {
             tmp.writeText(AiSchemasAndParsers.serializeOutlineJson(outline).toString(), Charsets.UTF_8)
             if (target.exists()) target.delete()
             tmp.renameTo(target)
+            pruneOldCaches("outline_cache_", maxEntries = 24)
         }
+    }
+
+    @Synchronized
+    fun loadCachedPdfSections(cacheKey: String): List<PdfSectionItem>? {
+        val file = pdfCacheFileFor(cacheKey)
+        if (!file.exists()) return null
+        return runCatching {
+            val parsed = AiSchemasAndParsers.parsePdfSectionsJson(file.readText(Charsets.UTF_8))
+            parsed.takeIf { it.isNotEmpty() }
+        }.getOrNull()
+    }
+
+    @Synchronized
+    fun saveCachedPdfSections(cacheKey: String, sections: List<PdfSectionItem>) {
+        if (sections.isEmpty()) return
+        runCatching {
+            if (!baseDir.exists()) baseDir.mkdirs()
+            val target = pdfCacheFileFor(cacheKey)
+            val tmp = File(baseDir, "${target.name}.tmp")
+            tmp.writeText(AiSchemasAndParsers.serializePdfSectionListJson(sections).toString(), Charsets.UTF_8)
+            if (target.exists()) target.delete()
+            tmp.renameTo(target)
+            pruneOldCaches("pdf_sections_cache_", maxEntries = 24)
+        }
+    }
+
+    private fun pruneOldCaches(prefix: String, maxEntries: Int) {
+        val files = baseDir.listFiles { f -> f.isFile && f.name.startsWith(prefix) } ?: return
+        if (files.size <= maxEntries) return
+        files.sortedBy { it.lastModified() }
+            .take(files.size - maxEntries)
+            .forEach { runCatching { it.delete() } }
     }
 
     private fun fileFor(projectId: String): File {

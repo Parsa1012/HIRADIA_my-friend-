@@ -4,17 +4,22 @@ import com.example.ai.AiCircuitBreaker
 import com.example.ai.AiEventLogger
 import com.example.ai.AiEventSeverity
 import com.example.ai.AiSchemasAndParsers
+import com.example.ai.AnalysisCheckpointStore
 import com.example.ai.CircuitBreakerOpenException
 import com.example.ai.CircuitState
 import com.example.ai.ExponentialBackoffPolicy
 import com.example.ai.ImageGenerationException
 import com.example.ai.InvalidRequestException
 import com.example.ai.PdfSectionCheckpointData
+import com.example.ai.PerKeyTokenBucketLimiter
 import com.example.ai.RateLimitException
+import com.example.ai.ScientificAiEngine
 import com.example.ai.StaggeredRequestQueue
 import com.example.ai.WebImageFetcher
 import com.example.ai.sanitizeSensitiveMessage
 import com.example.export.PdfCompressor
+import com.example.model.BidiUtils
+import com.example.model.ContentLevel
 import com.example.model.DeckLanguage
 import com.example.model.HiradiaProject
 import com.example.model.ImageSourceType
@@ -29,6 +34,8 @@ import com.example.model.PresentationStyle
 import com.example.model.ProjectSettings
 import com.example.model.ScientificOutline
 import com.example.model.ScientificTerm
+import com.example.model.StudyProfile
+import com.example.model.WritingStyle
 import com.example.processing.DocumentProcessor
 import com.example.security.AiExecutionConfig
 import com.example.security.ApiKeyPoolManager
@@ -36,6 +43,10 @@ import com.example.security.ApiKeyStatus
 import com.example.security.EnginePreset
 import com.example.security.GeminiModelCatalog
 import com.example.security.KeySelectionMode
+import com.example.model.PipelineLiveState
+import com.example.model.PipelineStage
+import com.example.service.AnalysisControlSignal
+import com.example.service.AnalysisCoordinator
 import com.example.security.KeyVaultStorage
 import com.example.security.maskApiKey
 import kotlinx.coroutines.runBlocking
@@ -529,5 +540,159 @@ class ExampleUnitTest {
         KeySelectionMode.entries.forEach { mode ->
             assertTrue(mode.descFa.isNotBlank() && mode.descEn.isNotBlank())
         }
+    }
+
+    @Test
+    fun studyProfilesAndBidiHelpers_configurePresetsAndIsolateLtrCleanly() {
+        StudyProfile.entries.forEach { profile ->
+            assertTrue(profile.titleFa.isNotBlank() && profile.titleEn.isNotBlank())
+            assertTrue(GeminiModelCatalog.supportedTextModels.any { it.id == profile.recommendedModel })
+        }
+        assertEquals(PdfDocumentLayoutMode.COMPACT_EXAM_NOTES, StudyProfile.FAST_EXAM_CRAM.pdfLayoutMode)
+        assertEquals(ContentLevel.DETAILED, StudyProfile.DEEP_LECTURE_NOTES.contentLevel)
+        assertEquals(ImageStrategy.WEB_AND_AI_HYBRID, StudyProfile.VISUAL_DIAGRAM_SHEET.imageStrategy)
+
+        val iso = BidiUtils.isolateLtr("gemini-3.5-flash-lite")
+        assertTrue(iso.startsWith("\u2066") && iso.endsWith("\u2069"))
+        assertEquals("", BidiUtils.formatPageBadge("  ", isFa = true))
+        assertEquals("ص \u206612-15\u2069", BidiUtils.formatPageBadge("p. 12-15", isFa = true))
+        assertEquals("\u2066p. 12-15\u2069", BidiUtils.formatPageBadge("p. 12-15", isFa = false))
+
+        val mixed = BidiUtils.formatMixedForRtl("تحلیل ATP و gemini-4-neon")
+        assertTrue(mixed.contains("\u2066gemini-4-neon\u2069"))
+    }
+
+    @Test
+    fun perKeyTokenBucketLimiter_isolatesKeysAndHonorsCooldowns() = runBlocking {
+        var nowMs = 1_000_000L
+        val limiter = PerKeyTokenBucketLimiter(clockMs = { nowMs }, sleepFn = { nowMs += it })
+
+        limiter.acquireToken(keyId = "keyA", rpmLimit = 12, minSpacingMs = 300L)
+        limiter.acquireToken(keyId = "keyB", rpmLimit = 12, minSpacingMs = 300L)
+        // keyA and keyB operate independently; notifying cooldown on keyA does not block keyB
+        limiter.notifyCooldown("keyA", 5_000L)
+        assertTrue(limiter.remainingCooldownMs("keyA") in 4_000L..5_000L)
+        assertEquals(0L, limiter.remainingCooldownMs("keyB"))
+
+        limiter.clearCooldown("keyA")
+        assertEquals(0L, limiter.remainingCooldownMs("keyA"))
+    }
+
+    @Test
+    fun apiKeyLatencyTracking_computesRunningAverageAndResetsSingleCooldown() = runBlocking {
+        val nowMs = 2_000_000L
+        val pool = ApiKeyPoolManager(storage = InMemoryVaultStorage(), clockMs = { nowMs })
+        pool.addKeys("AIzaSyLatencyKeyOne12345\nAIzaSyLatencyKeyTwo67890", "Node")
+        val k1 = pool.keys.value[0]
+        val k2 = pool.keys.value[1]
+
+        pool.markSuccessForModel(k1.id, "gemini-3.5-flash-lite", latencyMs = 400L)
+        pool.markSuccessForModel(k1.id, "gemini-3.5-flash-lite", latencyMs = 800L)
+        val afterLatency = pool.keys.value.first { it.id == k1.id }
+        assertEquals(800L, afterLatency.lastLatencyMs)
+        assertNotNull(afterLatency.avgLatencyMs)
+        assertEquals(2, afterLatency.latencySampleCount)
+        assertTrue(afterLatency.avgLatencyMs!! in 400L..800L)
+
+        pool.markCooldown(k1.id, 30_000L, "HTTP 429")
+        pool.markCooldown(k2.id, 30_000L, "HTTP 429")
+        assertTrue(pool.keys.value.first { it.id == k1.id }.remainingCooldownSec(nowMs) > 0)
+
+        pool.resetKeyCooldown(k1.id)
+        val resetK1 = pool.keys.value.first { it.id == k1.id }
+        val stillCoolingK2 = pool.keys.value.first { it.id == k2.id }
+        assertEquals(0L, resetK1.remainingCooldownSec(nowMs))
+        assertEquals(ApiKeyStatus.READY, resetK1.status)
+        assertTrue(stillCoolingK2.remainingCooldownSec(nowMs) > 0)
+    }
+
+    @Test
+    fun pdfCacheKey_decouplesThemeLayoutAndCompressionFromAiSections() {
+        val outline = ScientificOutline(
+            mainSubject = "Bioenergetics",
+            sections = listOf(OutlineSection(id = "s1", title = "Glycolysis"))
+        )
+        val settingsA = ProjectSettings(
+            pdfLayoutMode = PdfDocumentLayoutMode.EDITORIAL_HANDBOOK,
+            presentationStyle = PresentationStyle.BOTANICAL_GREEN,
+            pdfCompressionLevel = PdfCompressionLevel.LIGHT_HIGH_QUALITY,
+            imageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
+            contentLevel = ContentLevel.STANDARD,
+            writingStyle = WritingStyle.ACADEMIC
+        )
+        val settingsThemeAndCompressionOnly = settingsA.copy(
+            pdfLayoutMode = PdfDocumentLayoutMode.COMPACT_EXAM_NOTES,
+            presentationStyle = PresentationStyle.MODERN_SCIENTIFIC,
+            pdfCompressionLevel = PdfCompressionLevel.HIGH_COMPRESSION,
+            imageStrategy = ImageStrategy.AI_GENERATED_ONLY
+        )
+        val settingsDifferentDepth = settingsA.copy(contentLevel = ContentLevel.DETAILED)
+
+        val keyA = ScientificAiEngine.computePdfCacheKey(outline, settingsA, "gemini-3.5-flash-lite")
+        val keyTheme = ScientificAiEngine.computePdfCacheKey(outline, settingsThemeAndCompressionOnly, "gemini-3.5-flash-lite")
+        val keyDepth = ScientificAiEngine.computePdfCacheKey(outline, settingsDifferentDepth, "gemini-3.5-flash-lite")
+
+        assertEquals(keyA, keyTheme)
+        assertNotEquals(keyA, keyDepth)
+
+        val tempDir = java.nio.file.Files.createTempDirectory("hiradia_ckpt_test").toFile()
+        try {
+            val store = AnalysisCheckpointStore(tempDir)
+            val sigA = store.computePdfSignature(outline, settingsA)
+            val sigColorCompression = store.computePdfSignature(
+                outline,
+                settingsA.copy(
+                    presentationStyle = PresentationStyle.MODERN_SCIENTIFIC,
+                    pdfCompressionLevel = PdfCompressionLevel.HIGH_COMPRESSION
+                )
+            )
+            assertEquals(sigA, sigColorCompression)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun analysisCoordinator_pauseAndCancelSignalsBlockStaleProgressAndTrack100Percent() {
+        val coordinator = AnalysisCoordinator()
+        coordinator.update {
+            it.copy(
+                projectId = "p1",
+                isRunning = true,
+                completedUnits = 3,
+                totalUnits = 6,
+                completedOutline = ScientificOutline(mainSubject = "Draft")
+            )
+        }
+        assertEquals(50, coordinator.status.value.progressPercent)
+
+        // Pause prevents lagging IO progress updates from resuming isRunning
+        coordinator.requestPauseSignal()
+        assertEquals(AnalysisControlSignal.PAUSED, coordinator.currentSignal())
+        assertFalse(coordinator.status.value.isRunning)
+        assertTrue(coordinator.status.value.isPausedByUser)
+
+        coordinator.updateIfNotSignalled { it.copy(isRunning = true, isPausedByUser = false) }
+        assertFalse(coordinator.status.value.isRunning)
+        assertTrue(coordinator.status.value.isPausedByUser)
+
+        // Cancel clears partial outline and flags
+        coordinator.requestCancelSignal()
+        assertEquals(AnalysisControlSignal.CANCELLED, coordinator.currentSignal())
+        assertFalse(coordinator.status.value.isRunning)
+        assertFalse(coordinator.status.value.isPausedByUser)
+        assertNull(coordinator.status.value.completedOutline)
+
+        coordinator.clearSignal()
+        assertEquals(AnalysisControlSignal.NONE, coordinator.currentSignal())
+
+        val completedPipeline = PipelineLiveState(
+            stage = PipelineStage.COMPLETED,
+            currentUnit = 4,
+            totalUnits = 4,
+            stageFraction = 1f
+        )
+        assertEquals(1f, completedPipeline.overallProgress, 0.001f)
+        assertFalse(completedPipeline.isActive)
     }
 }

@@ -14,7 +14,6 @@ import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
-import java.util.UUID
 
 private const val TAG = "WebImageFetcher"
 private const val USER_AGENT = "HIRADIA-Academic-PDF/1.1 (Android; scientific-education)"
@@ -47,6 +46,49 @@ class WebImageFetcher(private val context: Context) {
         val dir = File(context.filesDir, "images")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    private fun imageCacheDir(): File {
+        val dir = File(context.filesDir, "images_cache")
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    private fun stableHash(input: String): String {
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.take(10).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun loadCachedQueryImage(cleanQuery: String): DownloadedWebImage? {
+        val metaFile = File(imageCacheDir(), "q_${stableHash(cleanQuery.lowercase())}.json")
+        if (!metaFile.exists()) return null
+        return runCatching {
+            val obj = JSONObject(metaFile.readText(Charsets.UTF_8))
+            val localPath = obj.optString("localPath")
+            val imgFile = File(localPath)
+            if (!imgFile.exists() || imgFile.length() < 1_024L) return null
+            DownloadedWebImage(
+                localPath = localPath,
+                title = obj.optString("title", "Scientific Figure"),
+                attribution = obj.optString("attribution", "Wikimedia Commons"),
+                sourceUrl = obj.optString("sourceUrl")
+            )
+        }.getOrNull()
+    }
+
+    private fun saveCachedQueryImage(cleanQuery: String, downloaded: DownloadedWebImage) {
+        runCatching {
+            val metaFile = File(imageCacheDir(), "q_${stableHash(cleanQuery.lowercase())}.json")
+            metaFile.writeText(
+                JSONObject().apply {
+                    put("localPath", downloaded.localPath)
+                    put("title", downloaded.title)
+                    put("attribution", downloaded.attribution)
+                    put("sourceUrl", downloaded.sourceUrl)
+                }.toString(),
+                Charsets.UTF_8
+            )
+        }
     }
 
     suspend fun searchScientificImages(
@@ -93,10 +135,17 @@ class WebImageFetcher(private val context: Context) {
     }
 
     suspend fun searchAndDownloadFirst(query: String): DownloadedWebImage? = withContext(Dispatchers.IO) {
-        val list = searchScientificImages(query, limit = 5)
+        val cleanQuery = sanitizeSearchQuery(query)
+        if (cleanQuery.isBlank()) return@withContext null
+        loadCachedQueryImage(cleanQuery)?.let { return@withContext it }
+
+        val list = searchScientificImages(cleanQuery, limit = 5)
         for (candidate in list) {
             val downloaded = downloadCandidate(candidate)
-            if (downloaded != null) return@withContext downloaded
+            if (downloaded != null) {
+                saveCachedQueryImage(cleanQuery, downloaded)
+                return@withContext downloaded
+            }
         }
         null
     }
@@ -104,6 +153,16 @@ class WebImageFetcher(private val context: Context) {
     suspend fun downloadCandidate(candidate: WebImageCandidate): DownloadedWebImage? = withContext(Dispatchers.IO) {
         val targetUrl = candidate.thumbUrl.ifBlank { candidate.imageUrl }
         if (!targetUrl.startsWith("https://")) return@withContext null
+
+        val outFile = File(imageDir(), "web_${stableHash(targetUrl)}.jpg")
+        if (outFile.exists() && outFile.length() >= 2_048L) {
+            return@withContext DownloadedWebImage(
+                localPath = outFile.absolutePath,
+                title = candidate.title,
+                attribution = candidate.attribution.ifBlank { "Wikimedia Commons" },
+                sourceUrl = candidate.pageUrl.ifBlank { targetUrl }
+            )
+        }
 
         val bytes = runCatching { fetchGetBytes(targetUrl) }.getOrNull() ?: return@withContext null
         if (bytes.size < 2_048) return@withContext null
@@ -126,7 +185,6 @@ class WebImageFetcher(private val context: Context) {
             }
         ) ?: return@withContext null
 
-        val outFile = File(imageDir(), "web_${UUID.randomUUID().toString().take(8)}.jpg")
         try {
             FileOutputStream(outFile).use { fos ->
                 decoded.compress(Bitmap.CompressFormat.JPEG, 86, fos)

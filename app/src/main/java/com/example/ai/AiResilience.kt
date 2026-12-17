@@ -408,6 +408,94 @@ class StaggeredRequestQueue(
 }
 
 /**
+ * Per-API-key token bucket rate limiter so independent healthy keys execute in parallel
+ * while each key respects its RPM allowance, minimum per-key spacing, and 429 cooldowns.
+ */
+class PerKeyTokenBucketLimiter(
+    private val clockMs: () -> Long = { System.currentTimeMillis() },
+    private val sleepFn: suspend (Long) -> Unit = { delay(it) }
+) {
+    private data class BucketState(
+        var tokens: Double,
+        var lastRefillMs: Long,
+        var lastDispatchMs: Long = 0L,
+        var cooldownUntilMs: Long = 0L
+    )
+
+    private val mutex = Mutex()
+    private val buckets = mutableMapOf<String, BucketState>()
+
+    suspend fun acquireToken(
+        keyId: String,
+        rpmLimit: Int,
+        minSpacingMs: Long = 250L
+    ): Long {
+        val safeRpm = rpmLimit.coerceIn(1, 120)
+        val refillPerMs = safeRpm.toDouble() / 60_000.0
+        val capacity = safeRpm.toDouble().coerceAtLeast(1.0)
+
+        while (true) {
+            val waitMs = mutex.withLock {
+                val now = clockMs()
+                val bucket = buckets.getOrPut(keyId) {
+                    BucketState(tokens = capacity, lastRefillMs = now)
+                }
+                val elapsed = (now - bucket.lastRefillMs).coerceAtLeast(0L)
+                if (elapsed > 0L) {
+                    bucket.tokens = min(capacity, bucket.tokens + elapsed * refillPerMs)
+                    bucket.lastRefillMs = now
+                }
+
+                val cooldownWait = (bucket.cooldownUntilMs - now).coerceAtLeast(0L)
+                val spacingWait = if (bucket.lastDispatchMs > 0L) {
+                    (bucket.lastDispatchMs + minSpacingMs - now).coerceAtLeast(0L)
+                } else 0L
+                val tokenWait = if (bucket.tokens >= 1.0) {
+                    0L
+                } else {
+                    (((1.0 - bucket.tokens) / refillPerMs) + 1.0).toLong().coerceAtLeast(50L)
+                }
+
+                val requiredWait = maxOf(cooldownWait, spacingWait, tokenWait)
+                if (requiredWait <= 0L) {
+                    bucket.tokens = (bucket.tokens - 1.0).coerceAtLeast(0.0)
+                    bucket.lastDispatchMs = now
+                    0L
+                } else {
+                    requiredWait
+                }
+            }
+            if (waitMs <= 0L) return 0L
+            sleepFn(waitMs)
+        }
+    }
+
+    suspend fun notifyCooldown(keyId: String, cooldownMs: Long) = mutex.withLock {
+        val now = clockMs()
+        val bucket = buckets.getOrPut(keyId) {
+            BucketState(tokens = 0.0, lastRefillMs = now)
+        }
+        bucket.tokens = 0.0
+        bucket.cooldownUntilMs = maxOf(bucket.cooldownUntilMs, now + cooldownMs.coerceAtLeast(0L))
+    }
+
+    suspend fun clearCooldown(keyId: String) = mutex.withLock {
+        val now = clockMs()
+        buckets[keyId]?.let {
+            it.cooldownUntilMs = 0L
+            it.tokens = maxOf(it.tokens, 1.0)
+            it.lastRefillMs = now
+        }
+    }
+
+    suspend fun remainingCooldownMs(keyId: String): Long = mutex.withLock {
+        val now = clockMs()
+        val until = buckets[keyId]?.cooldownUntilMs ?: 0L
+        (until - now).coerceAtLeast(0L)
+    }
+}
+
+/**
  * Exponential backoff delay calculator for retries.
  */
 object ExponentialBackoffPolicy {

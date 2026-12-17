@@ -34,11 +34,15 @@ import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.DownloadDone
+import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RocketLaunch
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -72,9 +76,14 @@ import com.example.BuildConfig
 import com.example.R
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
+import com.example.model.PdfJobStatus
+import com.example.model.PdfQueueJob
+import com.example.model.StudyProfile
 import com.example.security.GeminiModelCatalog
+import com.example.ui.components.StudyProfileSelectorCard
 import com.example.ui.theme.AntiqueGold
 import com.example.ui.theme.BotanicalGreen700
 import com.example.ui.theme.BotanicalGreen900
@@ -87,8 +96,10 @@ import java.util.Date
 @Composable
 fun DashboardScreen(
     uiLanguage: UiLanguage,
+    currentProject: HiradiaProject = HiradiaProject(),
     recentProjects: List<HiradiaProject>,
     exportHistory: List<ExportRecord>,
+    pdfJobQueue: List<PdfQueueJob> = emptyList(),
     readyApiKeysCount: Int = 0,
     totalApiKeysCount: Int = 0,
     activeModelName: String = GeminiModelCatalog.DEFAULT_TEXT_MODEL,
@@ -97,6 +108,11 @@ fun DashboardScreen(
     onPickDocuments: () -> Unit,
     onOpenProject: (HiradiaProject) -> Unit,
     onDeleteProject: (String) -> Unit,
+    onSelectStudyProfile: (StudyProfile) -> Unit = {},
+    onQuickStartGeneratePdf: (StudyProfile) -> Unit = {},
+    onSaveRecordToDevice: (ExportRecord) -> Unit = {},
+    onShareRecord: (ExportRecord) -> Unit = {},
+    onRegenerateRecord: (ExportRecord) -> Unit = {},
     onNavigateSettings: () -> Unit,
     onNavigateStudio: () -> Unit = {},
     onNavigateExport: () -> Unit,
@@ -180,10 +196,11 @@ fun DashboardScreen(
                                             if (ch in '0'..'9') ('۰' + (ch - '0')) else ch
                                         }.joinToString("")
                                         Text(
-                                            text = if (isFa) "هیرادیا • نسخه $verFa" else "HIRADIA • v${BuildConfig.VERSION_NAME}",
+                                            text = if (isFa) "هیرادیا • ${BidiUtils.isolateLtr("v${BuildConfig.VERSION_NAME}")}" else "HIRADIA • v${BuildConfig.VERSION_NAME}",
                                             style = MaterialTheme.typography.labelMedium,
                                             color = AntiqueGold,
-                                            fontWeight = FontWeight.Bold
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1
                                         )
                                     }
                                 }
@@ -226,7 +243,7 @@ fun DashboardScreen(
                                 )
                                 HeroStatChip(
                                     icon = Icons.Rounded.Bolt,
-                                    text = activeModelName,
+                                    text = BidiUtils.isolateLtr(activeModelName),
                                     mono = true
                                 )
                                 HeroStatChip(
@@ -262,6 +279,89 @@ fun DashboardScreen(
                                     Text(strings.helpAndGuide, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // 1.5 Quick Start (1-2 Taps) with Smart Study Profiles
+            item {
+                val activeProfile = currentProject.settings.studyProfile ?: StudyProfile.DEEP_LECTURE_NOTES
+                val activeJobsCount = pdfJobQueue.count { it.status == PdfJobStatus.QUEUED || it.status == PdfJobStatus.RUNNING }
+                Card(
+                    shape = RoundedCornerShape(22.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
+                    modifier = Modifier.fillMaxWidth().testTag("quick_start_card")
+                ) {
+                    Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    text = strings.quickStartTitle,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                Text(
+                                    text = strings.quickStartSubtitle,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (activeJobsCount > 0) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = if (isFa) "$activeJobsCount در صف PDF" else "$activeJobsCount queued",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        StudyProfileSelectorCard(
+                            activeProfile = currentProject.settings.studyProfile,
+                            uiLanguage = uiLanguage,
+                            onSelectProfile = onSelectStudyProfile
+                        )
+
+                        Button(
+                            onClick = {
+                                if (currentProject.documents.isNotEmpty()) {
+                                    onQuickStartGeneratePdf(activeProfile)
+                                } else {
+                                    onSelectStudyProfile(activeProfile)
+                                    onPickDocuments()
+                                }
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 52.dp)
+                                .testTag("quick_start_generate_button")
+                        ) {
+                            Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (currentProject.documents.isNotEmpty()) {
+                                    if (isFa) "تولید سریع PDF (${activeProfile.titleFa})" else "Quick Build PDF (${activeProfile.titleEn})"
+                                } else {
+                                    if (isFa) "آپلود فایل و ساخت خودکار PDF" else "Pick File & Auto-Build PDF"
+                                },
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
@@ -391,6 +491,101 @@ fun DashboardScreen(
                             onClick = onNavigateSettings,
                             modifier = Modifier.weight(1f)
                         )
+                    }
+                }
+            }
+
+            // 3.5 Recent PDFs Quick Re-Download / Share / Regenerate
+            if (exportHistory.isNotEmpty()) {
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = strings.exportHistoryTitle,
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onBackground
+                        )
+                        FilledTonalButton(
+                            onClick = onNavigateExport,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(if (isFa) "همه خروجی‌ها" else "View All", maxLines = 1)
+                        }
+                    }
+                }
+
+                items(exportHistory.take(3), key = { "dash_exp_${it.id}" }) { rec ->
+                    Card(
+                        shape = RoundedCornerShape(18.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Text(
+                                        text = BidiUtils.isolateLtr(rec.formatLabel),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = rec.fileName,
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = rec.projectTitle,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                                FilledTonalButton(
+                                    onClick = { onSaveRecordToDevice(rec) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.FileDownload, contentDescription = strings.saveToDeviceBtn, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.saveToDeviceBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onShareRecord(rec) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Share, contentDescription = strings.shareFileBtn, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.shareFileBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onRegenerateRecord(rec) },
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp)
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = strings.regeneratePdfBtn, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.regeneratePdfBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                            }
+                        }
                     }
                 }
             }

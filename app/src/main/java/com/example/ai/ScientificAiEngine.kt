@@ -46,6 +46,8 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -119,7 +121,8 @@ class ScientificAiEngine(
         openDurationMs = 12_000L,
         eventLogger = eventLogger
     ),
-    val requestQueue: StaggeredRequestQueue = StaggeredRequestQueue(eventLogger = eventLogger)
+    val requestQueue: StaggeredRequestQueue = StaggeredRequestQueue(eventLogger = eventLogger),
+    val tokenBucketLimiter: PerKeyTokenBucketLimiter = PerKeyTokenBucketLimiter()
 ) {
     private val transientHttpRegex = Regex("\\b(?:429|503|504)\\b")
     private val nonTransientHttpRegex = Regex("\\b(?:400|401|403)\\b")
@@ -369,17 +372,20 @@ class ScientificAiEngine(
 
             var keySettled = false
             try {
-                requestQueue.awaitTurn(
-                    minSpacingMs = cfg.requestSpacingMs,
-                    label = "$requestLabel • ${keyEntry.label} [$modelForCall]",
-                    onLiveLine = onLog
+                val perKeySpacing = if (enabledCount <= 1) cfg.requestSpacingMs else minOf(cfg.requestSpacingMs, 240L)
+                tokenBucketLimiter.acquireToken(
+                    keyId = keyEntry.id,
+                    rpmLimit = keyEntry.minuteQuotaLimit.coerceAtLeast(cfg.perKeyRpmLimit),
+                    minSpacingMs = perKeySpacing
                 )
 
+                val callStartedMs = System.currentTimeMillis()
                 val result = block(keyEntry.apiKey, keyEntry.id, modelForCall, effectiveTimeoutMs)
+                val callLatencyMs = (System.currentTimeMillis() - callStartedMs).coerceAtLeast(1L)
                 if (useTextModelChain) {
-                    apiKeyPool.markSuccessForModel(keyEntry.id, modelForCall)
+                    apiKeyPool.markSuccessForModel(keyEntry.id, modelForCall, latencyMs = callLatencyMs)
                 } else {
-                    apiKeyPool.markSuccess(keyEntry.id)
+                    apiKeyPool.markSuccess(keyEntry.id, latencyMs = callLatencyMs)
                 }
                 keySettled = true
                 circuitBreaker.recordSuccess { line -> onLog(line) }
@@ -396,6 +402,9 @@ class ScientificAiEngine(
                     apiKeyPool.markQuotaExhausted(keyEntry.id, e.resetDelayMs, e.userMessageFa)
                     false
                 }
+                if (!hasSameKeyFallback) {
+                    tokenBucketLimiter.notifyCooldown(keyEntry.id, e.resetDelayMs)
+                }
                 keySettled = true
                 if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
                 val summaryAfter = apiKeyPool.currentSummary()
@@ -404,7 +413,7 @@ class ScientificAiEngine(
                 }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(
                     attempt = if (hasSameKeyFallback) 1 else attempt,
-                    baseDelayMs = if (hasSameKeyFallback) 700L else cfg.retryBaseDelayMs,
+                    baseDelayMs = if (hasSameKeyFallback) 550L else cfg.retryBaseDelayMs,
                     maxDelayMs = 12_000L
                 )
                 eventLogger.log(
@@ -429,6 +438,9 @@ class ScientificAiEngine(
                     apiKeyPool.markCooldown(keyEntry.id, e.retryAfterMs, e.userMessageFa)
                     false
                 }
+                if (!hasSameKeyFallback) {
+                    tokenBucketLimiter.notifyCooldown(keyEntry.id, e.retryAfterMs)
+                }
                 keySettled = true
                 if (!hasSameKeyFallback) exhaustedKeyIds += keyEntry.id
                 if (apiKeyPool.currentSummary().readyCount == 0 && !hasSameKeyFallback) {
@@ -436,7 +448,7 @@ class ScientificAiEngine(
                 }
                 val retryWaitMs = ExponentialBackoffPolicy.computeDelayMs(
                     attempt = if (hasSameKeyFallback) 1 else attempt,
-                    baseDelayMs = if (hasSameKeyFallback) 800L else cfg.retryBaseDelayMs,
+                    baseDelayMs = if (hasSameKeyFallback) 650L else cfg.retryBaseDelayMs,
                     maxDelayMs = 14_000L
                 )
                 eventLogger.log(
@@ -692,7 +704,7 @@ class ScientificAiEngine(
             checkpointStore.loadCachedOutline(signature)?.let { cached ->
                 onProgress(
                     AnalysisProgressUpdate(
-                        stage = "آماده برای بازنویسی و ساخت اسلاید (بازیابی از حافظه سریع • ${cached.sections.size} سرفصل)",
+                        stage = "آماده برای تولید جزوه PDF (بازیابی از حافظه کش • ${cached.sections.size} سرفصل)",
                         completedUnits = 1,
                         totalUnits = 1,
                         currentModel = cfg.primaryModel,
@@ -1131,29 +1143,9 @@ class ScientificAiEngine(
     private fun computePdfCacheKey(
         outline: ScientificOutline,
         settings: ProjectSettings,
-        docs: List<UploadedDocItem>
-    ): String {
-        val raw = buildString {
-            append(outline.mainSubject).append('|')
-            append(outline.detectedDiscipline).append('|')
-            outline.sections.filter { it.included }.forEach { s ->
-                append(s.id).append(':').append(s.title).append(':').append(s.keyConcepts.joinToString(",")).append(';')
-            }
-            append(settings.pdfLayoutMode.name).append('|')
-            append(settings.contentLevel.name).append('|')
-            append(settings.writingStyle.name).append('|')
-            append(settings.deckLanguage.name).append('|')
-            append(settings.imageStrategy.name).append('|')
-            append(settings.includeObjectives).append('|')
-            append(settings.includeComparisonTables).append('|')
-            append(settings.includeFlowcharts).append('|')
-            append(settings.includeSummary).append('|')
-            append(settings.includeGlossary).append('|')
-            append(settings.includeLatinTerms).append('|')
-            append(docs.joinToString(",") { "${it.id}:${it.pageCount}" })
-        }
-        return raw.hashCode().toString()
-    }
+        docs: List<UploadedDocItem>,
+        modelName: String = apiKeyPool.executionConfig.value.primaryModel
+    ): String = Companion.computePdfCacheKey(outline, settings, modelName, docs)
 
     suspend fun generatePdfSectionsFromOutline(
         outline: ScientificOutline,
@@ -1163,6 +1155,7 @@ class ScientificAiEngine(
         checkpointStore: AnalysisCheckpointStore? = null,
         sectionIdsFilter: Set<String>? = null,
         forceRefresh: Boolean = false,
+        pauseGate: StateFlow<Boolean>? = null,
         onProgress: (PdfSectionGenerationProgress) -> Unit = {},
         onBatchSectionsReady: suspend (orderedSectionsSoFar: List<PdfSectionItem>, completedBatches: Int, totalBatches: Int) -> Unit = { _, _, _ -> }
     ): PdfSectionGenerationResult = withContext(Dispatchers.IO) {
@@ -1176,23 +1169,28 @@ class ScientificAiEngine(
             return@withContext PdfSectionGenerationResult(sections = emptyList())
         }
 
+        val sourceImages = docs.flatMap { it.pageImagePaths }
         val cacheKey = computePdfCacheKey(outline, settings, docs)
         if (forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
             checkpointStore.clearPdfCheckpoint(projectId)
         }
         if (!forceRefresh && sectionIdsFilter == null) {
-            pdfSectionCache[cacheKey]?.let { cachedSections ->
+            val cachedRaw = pdfSectionCache[cacheKey] ?: checkpointStore?.loadCachedPdfSections(cacheKey)?.also {
+                pdfSectionCache[cacheKey] = it
+            }
+            if (cachedRaw != null) {
+                val hydrated = attachSourceImagesAndIndex(cachedRaw, settings, sourceImages)
                 onProgress(
                     PdfSectionGenerationProgress(
-                        stageFa = "بازیابی فوری ${cachedSections.size} بخش PDF از حافظه کش",
-                        stageEn = "Loaded ${cachedSections.size} cached PDF sections",
+                        stageFa = "بازیابی فوری ${hydrated.size} بخش PDF از حافظه کش",
+                        stageEn = "Loaded ${hydrated.size} cached PDF sections",
                         completedBatches = 1,
                         totalBatches = 1,
-                        generatedSectionsCount = cachedSections.size
+                        generatedSectionsCount = hydrated.size
                     )
                 )
-                onBatchSectionsReady(cachedSections, 1, 1)
-                return@withContext PdfSectionGenerationResult(sections = cachedSections, fromCache = true)
+                onBatchSectionsReady(hydrated, 1, 1)
+                return@withContext PdfSectionGenerationResult(sections = hydrated, fromCache = true)
             }
         }
 
@@ -1220,7 +1218,6 @@ class ScientificAiEngine(
 
         val usingPool = apiKeyPool.hasAnyEnabledKey()
         val batchResults = sortedMapOf<Int, List<PdfSectionItem>>()
-        val sourceImages = docs.flatMap { it.pageImagePaths }
         val pdfCkptSig = checkpointStore?.computePdfSignature(outline, settings).orEmpty()
 
         if (!forceRefresh && sectionIdsFilter == null && checkpointStore != null && projectId.isNotBlank()) {
@@ -1271,6 +1268,7 @@ class ScientificAiEngine(
                 pendingBatches.map { batch ->
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
+                            pauseGate?.first { !it }
                             currentCoroutineContext().ensureActive()
                             val promptText = buildPdfBatchPrompt(outline, settings, batch, batches.size)
                             try {
@@ -1347,6 +1345,7 @@ class ScientificAiEngine(
         }
         if (sectionIdsFilter == null && failedSectionIds.isEmpty() && finalSections.isNotEmpty()) {
             pdfSectionCache[cacheKey] = finalSections
+            checkpointStore?.saveCachedPdfSections(cacheKey, finalSections)
             if (projectId.isNotBlank()) {
                 checkpointStore?.clearPdfCheckpoint(projectId)
             }
@@ -1537,6 +1536,15 @@ class ScientificAiEngine(
             append("no decorative clutter, no fabricated organs or imaginary structures. $labelHint")
         }
 
+        val promptHash = java.security.MessageDigest.getInstance("SHA-256")
+            .digest("$discipline|$deckLanguage|$subjectPrompt".toByteArray(Charsets.UTF_8))
+            .take(10)
+            .joinToString("") { "%02x".format(it) }
+        val cachedAiFile = File(imageOutputDir(), "ai_sci_${promptHash}.jpg")
+        if (cachedAiFile.exists() && cachedAiFile.length() >= 2_048L) {
+            return@withContext cachedAiFile.absolutePath
+        }
+
         val bitmap = if (apiKeyPool.hasAnyEnabledKey()) {
             executeViaKeyPool(
                 requestLabel = "ImageGen",
@@ -1563,7 +1571,14 @@ class ScientificAiEngine(
                 )
         }
 
-        saveBitmapToFiles(bitmap, "ai_sci")
+        try {
+            FileOutputStream(cachedAiFile).use { fos ->
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 90, fos)
+            }
+        } finally {
+            bitmap.recycle()
+        }
+        cachedAiFile.absolutePath
     }
 
     suspend fun enhanceOrRecreateDiagram(
@@ -1772,5 +1787,34 @@ class ScientificAiEngine(
             bitmap.recycle()
         }
         return file.absolutePath
+    }
+
+    companion object {
+        fun computePdfCacheKey(
+            outline: ScientificOutline,
+            settings: ProjectSettings,
+            modelName: String,
+            docs: List<UploadedDocItem> = emptyList()
+        ): String {
+            val raw = buildString {
+                append(modelName).append('|')
+                append(outline.mainSubject).append('|')
+                append(outline.detectedDiscipline).append('|')
+                outline.sections.filter { it.included }.forEach { s ->
+                    append(s.id).append(':').append(s.title).append(':').append(s.keyConcepts.joinToString(",")).append(';')
+                }
+                append(settings.contentLevel.name).append('|')
+                append(settings.writingStyle.name).append('|')
+                append(settings.deckLanguage.name).append('|')
+                append(settings.includeObjectives).append('|')
+                append(settings.includeComparisonTables).append('|')
+                append(settings.includeFlowcharts).append('|')
+                append(settings.includeSummary).append('|')
+                append(settings.includeGlossary).append('|')
+                append(settings.includeLatinTerms).append('|')
+                append(docs.joinToString(",") { "${it.id}:${it.pageCount}" })
+            }
+            return raw.hashCode().toString()
+        }
     }
 }

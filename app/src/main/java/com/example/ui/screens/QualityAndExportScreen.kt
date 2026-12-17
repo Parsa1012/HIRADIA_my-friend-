@@ -24,11 +24,16 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.FactCheck
 import androidx.compose.material.icons.rounded.AutoStories
+import androidx.compose.material.icons.rounded.Cancel
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Compress
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FileDownload
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.Share
 import androidx.compose.material.icons.rounded.VerifiedUser
 import androidx.compose.material3.Button
@@ -38,6 +43,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -46,6 +52,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
@@ -54,10 +61,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.ExportRecord
 import com.example.model.HiradiaProject
 import com.example.model.IssueSeverity
+import com.example.model.PdfDocumentLayoutMode
+import com.example.model.PdfJobStatus
+import com.example.model.PdfQueueJob
+import com.example.model.ProjectSettings
 import com.example.processing.DocumentProcessor
+import com.example.ui.components.LivePdfDensityPreviewCard
 import com.example.ui.theme.ScientificError
 import com.example.ui.theme.ScientificSuccess
 import com.example.ui.theme.ScientificWarning
@@ -67,20 +80,27 @@ fun QualityAndExportScreen(
     project: HiradiaProject,
     uiLanguage: UiLanguage,
     exportHistory: List<ExportRecord>,
+    pdfJobQueue: List<PdfQueueJob> = emptyList(),
     documentProcessor: DocumentProcessor,
     onRunQualityControl: () -> Unit,
     onJumpToSection: (Int) -> Unit,
+    onUpdateSettings: (ProjectSettings) -> Unit = {},
     onExportHandbookPdf: () -> Unit,
     onExportCompactPdf: () -> Unit,
     onExportIllustratedPdf: () -> Unit,
+    onQueueBackgroundPdf: (PdfDocumentLayoutMode) -> Unit = {},
+    onCancelPdfJob: (String) -> Unit = {},
+    onDismissPdfJob: (String) -> Unit = {},
     onSaveRecordToDevice: (ExportRecord) -> Unit,
     onShareRecord: (ExportRecord) -> Unit,
+    onRegenerateRecord: (ExportRecord) -> Unit = {},
     onDeleteExportRecord: (String) -> Unit
 ) {
     val strings = LocalAppStrings.current
     val isFa = uiLanguage == UiLanguage.FA
     val qc = project.qcReport
     val compression = project.settings.pdfCompressionLevel
+    val activeLayout = project.settings.pdfLayoutMode
 
     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
         LazyColumn(
@@ -256,11 +276,22 @@ fun QualityAndExportScreen(
                 }
             }
 
-            // Active Automatic PDF Compression Status Pill + 3 PDF Output Modes
+            // Live Interactive A4 Density & Theme Preview (Switches locally in seconds without re-calling Gemini)
             item {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                LivePdfDensityPreviewCard(
+                    project = project,
+                    uiLanguage = uiLanguage,
+                    onChangeLayout = { mode -> onUpdateSettings(project.settings.copy(pdfLayoutMode = mode)) },
+                    onChangeTheme = { style -> onUpdateSettings(project.settings.copy(presentationStyle = style)) },
+                    onChangeCompression = { comp -> onUpdateSettings(project.settings.copy(pdfCompressionLevel = comp)) }
+                )
+            }
+
+            // Streamlined Export Actions + Non-blocking Background Queue Trigger
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
-                        text = if (isFa) "خروجی‌های استاندارد PDF علمی" else "Academic PDF Export Studio",
+                        text = if (isFa) "تولید و صف ساخت PDF علمی" else "PDF Build & Background Queue",
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold
                     )
@@ -278,9 +309,9 @@ fun QualityAndExportScreen(
                             Icon(Icons.Rounded.Compress, contentDescription = null, tint = ScientificSuccess, modifier = Modifier.size(18.dp))
                             Text(
                                 text = if (isFa) {
-                                    "${strings.compressionSavedLabel}: ${compression.titleFa} (بهینه‌سازی خودکار تصاویر و صفحات A4)"
+                                    "${strings.compressionSavedLabel}: ${compression.titleFa} • ${activeLayout.titleFa}"
                                 } else {
-                                    "${strings.compressionSavedLabel}: ${compression.titleEn} (Auto image & page optimization)"
+                                    "${strings.compressionSavedLabel}: ${compression.titleEn} • ${activeLayout.titleEn}"
                                 },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = ScientificSuccess,
@@ -289,48 +320,131 @@ fun QualityAndExportScreen(
                             )
                         }
                     }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        Button(
+                            onClick = {
+                                when (activeLayout) {
+                                    PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> onExportHandbookPdf()
+                                    PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> onExportCompactPdf()
+                                    PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> onExportIllustratedPdf()
+                                }
+                            },
+                            enabled = project.sections.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 52.dp).testTag("export_active_pdf_button")
+                        ) {
+                            Icon(Icons.Rounded.PictureAsPdf, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = when (activeLayout) {
+                                    PdfDocumentLayoutMode.EDITORIAL_HANDBOOK -> strings.exportHandbookPdfBtn
+                                    PdfDocumentLayoutMode.COMPACT_EXAM_NOTES -> strings.exportCompactPdfBtn
+                                    PdfDocumentLayoutMode.ILLUSTRATED_REPORT -> strings.exportIllustratedPdfBtn
+                                },
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        FilledTonalButton(
+                            onClick = { onQueueBackgroundPdf(activeLayout) },
+                            enabled = project.sections.isNotEmpty(),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.heightIn(min = 52.dp).testTag("queue_pdf_build_button")
+                        ) {
+                            Icon(Icons.Rounded.Schedule, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(strings.queuePdfBuildBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                        OutlinedButton(
+                            onClick = onExportHandbookPdf,
+                            enabled = project.sections.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_handbook_pdf_button")
+                        ) {
+                            Text(if (isFa) "جزوه کامل" else "Handbook", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onExportCompactPdf,
+                            enabled = project.sections.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_compact_pdf_button")
+                        ) {
+                            Text(if (isFa) "خلاصه امتحانی" else "Exam Pack", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = onExportIllustratedPdf,
+                            enabled = project.sections.isNotEmpty(),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_illustrated_pdf_button")
+                        ) {
+                            Text(if (isFa) "گزارش مصور" else "Illustrated", style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
+                    }
                 }
             }
 
-            item {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    ExportFormatOptionCard(
-                        icon = Icons.Rounded.PictureAsPdf,
-                        badge = "A4 • HANDBOOK",
-                        title = strings.exportHandbookPdfBtn,
-                        subtitle = if (isFa) "جزوه آکادمیک منسجم شامل چکیده، اهداف یادگیری، تیترهای شماره‌دار، جداول، فرمول‌ها و تصاویر علمی با فشرده‌سازی خودکار"
-                        else "Editorial A4 academic handbook with abstract, objectives, formulas, tables, web/AI visuals & auto-compression",
-                        buttonLabel = strings.exportHandbookPdfBtn,
-                        isPrimary = true,
-                        enabled = project.sections.isNotEmpty(),
-                        testTag = "export_handbook_pdf_button",
-                        onClick = onExportHandbookPdf
+            // Background PDF Queue Section
+            if (pdfJobQueue.isNotEmpty()) {
+                item {
+                    Text(
+                        text = strings.backgroundQueueTitle,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
                     )
-                    ExportFormatOptionCard(
-                        icon = Icons.Rounded.AutoStories,
-                        badge = "A4 • COMPACT",
-                        title = strings.exportCompactPdfBtn,
-                        subtitle = if (isFa) "نسخه فشرده و نکته‌محور برای مرور سریع امتحان با حداکثر تراکم مطالب در هر صفحه A4"
-                        else "High-yield A4 exam revision layout packing key points and equations efficiently",
-                        buttonLabel = strings.exportCompactPdfBtn,
-                        isPrimary = false,
-                        enabled = project.sections.isNotEmpty(),
-                        testTag = "export_compact_pdf_button",
-                        onClick = onExportCompactPdf
-                    )
-                    ExportFormatOptionCard(
-                        icon = Icons.Rounded.Image,
-                        badge = "A4 • ILLUSTRATED",
-                        title = strings.exportIllustratedPdfBtn,
-                        subtitle = if (isFa) "گزارش مصور علمی با نمایش برجسته تصاویر دریافت‌شده از وب، دیاگرام‌های AI و زیرنویس‌های تشریحی"
-                        else "Visual-forward scientific PDF placing web photos and AI schematics prominently beneath headings",
-                        buttonLabel = strings.exportIllustratedPdfBtn,
-                        isPrimary = false,
-                        useOutlined = true,
-                        enabled = project.sections.isNotEmpty(),
-                        testTag = "export_illustrated_pdf_button",
-                        onClick = onExportIllustratedPdf
-                    )
+                }
+                items(pdfJobQueue, key = { "job_${it.id}" }) { job ->
+                    Card(
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "${job.projectTitle} • ${if (isFa) job.layoutMode.titleFa else job.layoutMode.titleEn}",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = job.errorMessage?.takeIf { it.isNotBlank() } ?: job.stageLabel.ifBlank { job.status.name },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = when (job.status) {
+                                            PdfJobStatus.COMPLETED -> ScientificSuccess
+                                            PdfJobStatus.FAILED -> ScientificError
+                                            PdfJobStatus.CANCELLED -> ScientificWarning
+                                            else -> MaterialTheme.colorScheme.primary
+                                        }
+                                    )
+                                }
+                                if (job.status == PdfJobStatus.QUEUED || job.status == PdfJobStatus.RUNNING) {
+                                    IconButton(onClick = { onCancelPdfJob(job.id) }, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Rounded.Cancel, contentDescription = strings.cancelOperation, tint = MaterialTheme.colorScheme.error)
+                                    }
+                                } else {
+                                    IconButton(onClick = { onDismissPdfJob(job.id) }, modifier = Modifier.size(48.dp)) {
+                                        Icon(Icons.Rounded.Close, contentDescription = strings.closeLabel)
+                                    }
+                                }
+                            }
+                            if (job.status == PdfJobStatus.RUNNING || job.status == PdfJobStatus.QUEUED) {
+                                LinearProgressIndicator(
+                                    progress = { (job.progressPercent / 100f).coerceIn(0.05f, 1f) },
+                                    modifier = Modifier.fillMaxWidth().clip(CircleShape)
+                                )
+                            }
+                        }
+                    }
                 }
             }
 
@@ -371,7 +485,7 @@ fun QualityAndExportScreen(
                                     shape = RoundedCornerShape(10.dp)
                                 ) {
                                     Text(
-                                        text = rec.formatLabel,
+                                        text = BidiUtils.isolateLtr(rec.formatLabel),
                                         style = MaterialTheme.typography.labelMedium,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -392,7 +506,7 @@ fun QualityAndExportScreen(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "${rec.projectTitle} • ${documentProcessor.formatSize(rec.fileSizeBytes)}",
+                                            text = "${rec.projectTitle} • ${BidiUtils.isolateLtr(documentProcessor.formatSize(rec.fileSizeBytes))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
@@ -425,18 +539,27 @@ fun QualityAndExportScreen(
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("save_export_${rec.id}")
                                 ) {
-                                    Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.saveToDeviceBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Icon(Icons.Rounded.FileDownload, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.saveToDeviceBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                                 OutlinedButton(
                                     onClick = { onShareRecord(rec) },
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("share_export_${rec.id}")
                                 ) {
-                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(strings.shareFileBtn, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Icon(Icons.Rounded.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.shareFileBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                }
+                                OutlinedButton(
+                                    onClick = { onRegenerateRecord(rec) },
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("regen_export_${rec.id}")
+                                ) {
+                                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(strings.regeneratePdfBtn, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 }
                             }
                         }

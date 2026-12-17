@@ -4,7 +4,10 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedReader
@@ -24,11 +27,17 @@ class GeminiRestClient {
         val bytes: ByteArray
     )
 
-    suspend fun validateApiKey(
+    data class KeyValidationReport(
+        val message: String,
+        val latencyMs: Long
+    )
+
+    suspend fun validateApiKeyDetailed(
         apiKey: String,
         modelName: String = com.example.security.GeminiModelCatalog.DEFAULT_TEXT_MODEL
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<KeyValidationReport> = withContext(Dispatchers.IO) {
         runCatching {
+            val started = System.currentTimeMillis()
             val payload = JSONObject().apply {
                 put(
                     "contents",
@@ -54,9 +63,15 @@ class GeminiRestClient {
                 bodyJson = payload.toString(),
                 timeoutMs = 25_000
             )
-            "OK ($modelName)"
+            val elapsed = (System.currentTimeMillis() - started).coerceAtLeast(1L)
+            KeyValidationReport(message = "OK ($modelName • ${elapsed}ms)", latencyMs = elapsed)
         }
     }
+
+    suspend fun validateApiKey(
+        apiKey: String,
+        modelName: String = com.example.security.GeminiModelCatalog.DEFAULT_TEXT_MODEL
+    ): Result<String> = validateApiKeyDetailed(apiKey, modelName).map { it.message }
 
     suspend fun generateJson(
         apiKey: String,
@@ -225,7 +240,7 @@ class GeminiRestClient {
         throw ImageGenerationException(modelName = modelName, detail = reason)
     }
 
-    private fun executePost(
+    private suspend fun executePost(
         urlStr: String,
         apiKey: String,
         keyId: String,
@@ -233,6 +248,7 @@ class GeminiRestClient {
         bodyJson: String,
         timeoutMs: Int
     ): String {
+        coroutineContext.ensureActive()
         val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
             requestMethod = "POST"
             doOutput = true
@@ -240,6 +256,11 @@ class GeminiRestClient {
             readTimeout = timeoutMs
             setRequestProperty("Content-Type", "application/json; charset=UTF-8")
             setRequestProperty("X-goog-api-key", apiKey.trim())
+        }
+        val cancelHook = coroutineContext[Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { conn.disconnect() }
+            }
         }
         try {
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
@@ -256,12 +277,16 @@ class GeminiRestClient {
             }
             return body
         } catch (e: java.net.SocketTimeoutException) {
+            coroutineContext.ensureActive()
             throw NetworkTimeoutException(timeoutMs, e.localizedMessage ?: "Socket timeout", e)
         } catch (e: java.net.UnknownHostException) {
+            coroutineContext.ensureActive()
             throw NetworkConnectivityException(e.localizedMessage ?: "DNS/Internet unavailable", e)
         } catch (e: java.io.IOException) {
+            coroutineContext.ensureActive()
             throw NetworkConnectivityException(e.localizedMessage ?: "Network I/O error", e)
         } finally {
+            cancelHook?.dispose()
             conn.disconnect()
         }
     }

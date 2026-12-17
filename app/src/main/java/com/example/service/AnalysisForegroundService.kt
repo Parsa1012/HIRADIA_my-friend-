@@ -74,14 +74,71 @@ data class AnalysisLiveStatus(
         get() = if (totalUnits > 0) ((completedUnits * 100) / totalUnits).coerceIn(0, 100) else 0
 }
 
+enum class AnalysisControlSignal {
+    NONE,
+    PAUSED,
+    CANCELLED
+}
+
 class AnalysisCoordinator {
     private val _status = MutableStateFlow(AnalysisLiveStatus())
     val status: StateFlow<AnalysisLiveStatus> = _status.asStateFlow()
 
+    private val _controlSignal = MutableStateFlow(AnalysisControlSignal.NONE)
+    val controlSignal: StateFlow<AnalysisControlSignal> = _controlSignal.asStateFlow()
+
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
+
+    fun currentSignal(): AnalysisControlSignal = _controlSignal.value
+
+    fun clearSignal() {
+        _controlSignal.value = AnalysisControlSignal.NONE
+    }
+
+    fun requestPauseSignal() {
+        _controlSignal.value = AnalysisControlSignal.PAUSED
+        _status.update { cur ->
+            if (!cur.isRunning && !cur.isPausedRetrying) {
+                cur.copy(isPausedByUser = cur.isPausedByUser)
+            } else {
+                cur.copy(
+                    isRunning = false,
+                    isPausedRetrying = false,
+                    isPausedByUser = true,
+                    activeWorkersCount = 0,
+                    estimatedRemainingSec = null,
+                    stage = "مکث موقت (${cur.completedUnits}/${cur.totalUnits.coerceAtLeast(1)})",
+                    lastError = null
+                )
+            }
+        }
+    }
+
+    fun requestCancelSignal() {
+        _controlSignal.value = AnalysisControlSignal.CANCELLED
+        _status.update { cur ->
+            cur.copy(
+                isRunning = false,
+                isPausedRetrying = false,
+                isPausedByUser = false,
+                activeWorkersCount = 0,
+                estimatedRemainingSec = null,
+                completedOutline = null,
+                stage = "لغو شد",
+                lastError = null
+            )
+        }
+    }
 
     fun update(transform: (AnalysisLiveStatus) -> AnalysisLiveStatus) {
         _status.update(transform)
+    }
+
+    fun updateIfNotSignalled(transform: (AnalysisLiveStatus) -> AnalysisLiveStatus) {
+        if (_controlSignal.value != AnalysisControlSignal.NONE) return
+        _status.update { cur ->
+            if (_controlSignal.value != AnalysisControlSignal.NONE) cur else transform(cur)
+        }
     }
 
     fun appendLog(
@@ -153,6 +210,22 @@ class AnalysisForegroundService : Service() {
     override fun onCreate() {
         super.onCreate()
         ensureChannel()
+        val app = application as HiradiaApplication
+        serviceScope.launch {
+            app.analysisCoordinator.controlSignal.collect { signal ->
+                if (signal == AnalysisControlSignal.PAUSED || signal == AnalysisControlSignal.CANCELLED) {
+                    runningJob?.cancel()
+                    runningJob = null
+                    app.apiKeyPool.releaseAllInFlight()
+                    if (signal == AnalysisControlSignal.CANCELLED) {
+                        val curProjId = app.analysisCoordinator.status.value.projectId
+                        if (curProjId.isNotBlank()) app.checkpointStore.clear(curProjId)
+                    }
+                    ServiceCompat.stopForeground(this@AnalysisForegroundService, ServiceCompat.STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -161,6 +234,7 @@ class AnalysisForegroundService : Service() {
                 runningJob?.cancel()
                 runningJob = null
                 val app = application as HiradiaApplication
+                app.analysisCoordinator.requestPauseSignal()
                 serviceScope.launch { app.apiKeyPool.releaseAllInFlight() }
                 val summary = app.apiKeyPool.currentSummary()
                 app.analysisCoordinator.update { cur ->
@@ -187,6 +261,7 @@ class AnalysisForegroundService : Service() {
                 runningJob = null
                 val app = application as HiradiaApplication
                 val curProjId = app.analysisCoordinator.status.value.projectId
+                app.analysisCoordinator.requestCancelSignal()
                 serviceScope.launch {
                     app.apiKeyPool.releaseAllInFlight()
                     if (curProjId.isNotBlank()) app.checkpointStore.clear(curProjId)
@@ -199,6 +274,7 @@ class AnalysisForegroundService : Service() {
                         isPausedByUser = false,
                         activeWorkersCount = 0,
                         estimatedRemainingSec = null,
+                        completedOutline = null,
                         stage = "عملیات توسط کاربر لغو شد",
                         activeKeysCount = summary.readyCount,
                         coolingKeysCount = summary.cooldownCount,
@@ -213,6 +289,7 @@ class AnalysisForegroundService : Service() {
             }
             ACTION_START, ACTION_RESUME -> {
                 val app = application as HiradiaApplication
+                app.analysisCoordinator.clearSignal()
                 val projectId = intent.getStringExtra(EXTRA_PROJECT_ID).orEmpty()
                     .ifBlank { app.analysisCoordinator.status.value.projectId }
                 if (projectId.isBlank()) {
@@ -301,11 +378,14 @@ class AnalysisForegroundService : Service() {
                             checkpointStore = app.checkpointStore,
                             settings = curProj.settings,
                             onProgress = { upd ->
+                                if (coordinator.currentSignal() != AnalysisControlSignal.NONE) {
+                                    return@analyzeDocumentsWithCheckpoints
+                                }
                                 lastBatchInnerRetries = upd.totalRetries
                                 val sum = keyPool.currentSummary()
                                 val cb = app.aiEngine.circuitBreaker.snapshot.value
                                 val pct = if (upd.totalUnits > 0) ((upd.completedUnits * 100) / upd.totalUnits).coerceIn(0, 100) else 0
-                                coordinator.update { cur ->
+                                coordinator.updateIfNotSignalled { cur ->
                                     cur.copy(
                                         isRunning = true,
                                         isPausedRetrying = false,
@@ -339,19 +419,25 @@ class AnalysisForegroundService : Service() {
                                 )
                             },
                             onPartialOutline = { partial, _, _ ->
+                                if (coordinator.currentSignal() != AnalysisControlSignal.NONE) {
+                                    return@analyzeDocumentsWithCheckpoints
+                                }
                                 val latest = repository.loadProject(projectId) ?: curProj
                                 val savedProj = latest.copy(outline = partial)
                                 repository.saveProject(savedProj)
-                                coordinator.update { it.copy(completedOutline = partial) }
+                                coordinator.updateIfNotSignalled { it.copy(completedOutline = partial) }
                             }
                         )
 
+                        if (coordinator.currentSignal() != AnalysisControlSignal.NONE) {
+                            break
+                        }
                         val latest = repository.loadProject(projectId) ?: curProj
                         val nextTitle = finalOutline.mainSubject.takeIf { it.isNotBlank() } ?: latest.title
                         repository.saveProject(latest.copy(title = nextTitle, outline = finalOutline))
                         val endSum = keyPool.currentSummary()
                         val endCb = app.aiEngine.circuitBreaker.snapshot.value
-                        coordinator.update {
+                        coordinator.updateIfNotSignalled {
                             it.copy(
                                 isRunning = false,
                                 isPausedRetrying = false,
@@ -396,7 +482,7 @@ class AnalysisForegroundService : Service() {
                         val st = coordinator.status.value
                         val resumeStage = "توقف موقت (تلاش خودکار $retryAttempt/$MAX_AUTO_RESUME_ATTEMPTS) • ادامه در ${waitSec}s"
                         val cleanErr = sanitizeSensitiveMessage(e.userMessage, 180)
-                        coordinator.update {
+                        coordinator.updateIfNotSignalled {
                             it.copy(
                                 isRunning = true,
                                 isPausedRetrying = true,
@@ -427,7 +513,7 @@ class AnalysisForegroundService : Service() {
                             ongoing = true
                         )
                         delay(waitMs)
-                        coordinator.update { it.copy(isPausedRetrying = false, lastError = null) }
+                        coordinator.updateIfNotSignalled { it.copy(isPausedRetrying = false, lastError = null) }
                     }
                 }
             } catch (e: CancellationException) {
@@ -438,7 +524,7 @@ class AnalysisForegroundService : Service() {
                 val exType = if (e is HiradiaAiException) e.errorCode else e::class.java.simpleName
                 val sum = keyPool.currentSummary()
                 val cb = app.aiEngine.circuitBreaker.snapshot.value
-                coordinator.update {
+                coordinator.updateIfNotSignalled {
                     it.copy(
                         isRunning = false,
                         isPausedRetrying = false,
@@ -455,11 +541,13 @@ class AnalysisForegroundService : Service() {
                         circuitFailures = cb.consecutiveFailures
                     )
                 }
-                coordinator.appendLog("توقف پردازش [$exType]: $msg", sum.readyCount, sum.cooldownCount, sum.quotaExhaustedCount)
-                postFinalNotification(
-                    title = "نیاز به بررسی در تحلیل هیرادیا",
-                    content = msg
-                )
+                if (coordinator.currentSignal() == AnalysisControlSignal.NONE) {
+                    coordinator.appendLog("توقف پردازش [$exType]: $msg", sum.readyCount, sum.cooldownCount, sum.quotaExhaustedCount)
+                    postFinalNotification(
+                        title = "نیاز به بررسی در تحلیل هیرادیا",
+                        content = msg
+                    )
+                }
             } finally {
                 val endSum = keyPool.currentSummary()
                 val endCb = app.aiEngine.circuitBreaker.snapshot.value

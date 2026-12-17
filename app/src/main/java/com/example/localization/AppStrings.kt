@@ -101,7 +101,23 @@ data class AppStrings(
     val resumeOperation: String,
     val clearCooldownsAction: String,
     val liveStatusTitle: String,
-    val retryFailedSections: String
+    val retryFailedSections: String,
+    val quickStartTitle: String,
+    val quickStartSubtitle: String,
+    val studyProfilesTitle: String,
+    val advancedSettingsTitle: String,
+    val advancedSettingsSubtitle: String,
+    val stageExtractOutline: String,
+    val stageGenerateSections: String,
+    val stageFetchDiagrams: String,
+    val stageBuildPdf: String,
+    val livePreviewTitle: String,
+    val estimatedPagesLabel: String,
+    val backgroundQueueTitle: String,
+    val queuePdfBuildBtn: String,
+    val regeneratePdfBtn: String,
+    val latencyLabel: String,
+    val resetCooldownBtn: String
 )
 
 val PersianStrings = AppStrings(
@@ -198,7 +214,23 @@ val PersianStrings = AppStrings(
     resumeOperation = "ادامه تحلیل",
     clearCooldownsAction = "پاک‌کردن خنک‌سازی",
     liveStatusTitle = "وضعیت زنده تحلیل و استخر کلیدها",
-    retryFailedSections = "تلاش مجدد بخش‌های ناموفق"
+    retryFailedSections = "تلاش مجدد بخش‌های ناموفق",
+    quickStartTitle = "شروع سریع (۱ تا ۲ کلیک)",
+    quickStartSubtitle = "با پیش‌تنظیم‌های هوشمند هدف مطالعه، بدون تنظیمات پیچیده خروجی PDF بگیرید.",
+    studyProfilesTitle = "پروفیل هوشمند هدف مطالعه",
+    advancedSettingsTitle = "تنظیمات پیشرفته موتور، مدل‌ها و فشرده‌سازی",
+    advancedSettingsSubtitle = "استراتژی استخر کلید، زنجیره ۷ مدل، همزمانی، کیفیت JPEG و سوییچ‌های آکادمیک",
+    stageExtractOutline = "استخراج ساختار",
+    stageGenerateSections = "تولید بخش‌ها",
+    stageFetchDiagrams = "تصاویر و دیاگرام",
+    stageBuildPdf = "فشرده‌سازی و PDF",
+    livePreviewTitle = "پیش‌نمایش زنده تراکم و ظاهر صفحه A4",
+    estimatedPagesLabel = "برآورد حجم و صفحات",
+    backgroundQueueTitle = "صف پردازش و تاریخچه سریع PDF",
+    queuePdfBuildBtn = "افزودن به صف پس‌زمینه PDF",
+    regeneratePdfBtn = "بازساخت سریع",
+    latencyLabel = "تاخیر",
+    resetCooldownBtn = "رفع خنک‌سازی"
 )
 
 val EnglishStrings = AppStrings(
@@ -295,7 +327,23 @@ val EnglishStrings = AppStrings(
     resumeOperation = "Resume",
     clearCooldownsAction = "Reset Cooldowns",
     liveStatusTitle = "Live Analysis & Key Pool Status",
-    retryFailedSections = "Retry Failed Sections"
+    retryFailedSections = "Retry Failed Sections",
+    quickStartTitle = "Quick Start (1–2 Taps)",
+    quickStartSubtitle = "Pick a study profile with smart defaults and generate your compressed PDF right away.",
+    studyProfilesTitle = "Smart Study Goal Profile",
+    advancedSettingsTitle = "Advanced Engine, Model Chain & Compression",
+    advancedSettingsSubtitle = "Key pool strategy, 7-model fallback chains, concurrency workers, JPEG quality & academic toggles",
+    stageExtractOutline = "Outline",
+    stageGenerateSections = "Sections",
+    stageFetchDiagrams = "Diagrams",
+    stageBuildPdf = "Compress & PDF",
+    livePreviewTitle = "Live A4 Page Density & Theme Preview",
+    estimatedPagesLabel = "Estimated Output",
+    backgroundQueueTitle = "Background PDF Queue & Recent Exports",
+    queuePdfBuildBtn = "Queue PDF Build in Background",
+    regeneratePdfBtn = "Regenerate",
+    latencyLabel = "Latency",
+    resetCooldownBtn = "Reset Cooldown"
 )
 
 fun stringsFor(language: UiLanguage): AppStrings =

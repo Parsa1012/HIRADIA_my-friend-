@@ -71,6 +71,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.ai.CircuitState
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.security.ApiKeyEntry
 import com.example.security.ApiKeyStatus
 import com.example.service.AnalysisLiveStatus
@@ -95,6 +96,7 @@ fun ApiKeyPoolSection(
     onTestKey: (id: String) -> Unit,
     onTestAllKeys: () -> Unit = {},
     onClearCooldowns: () -> Unit,
+    onResetKeyCooldown: (id: String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -180,7 +182,7 @@ fun ApiKeyPoolSection(
                     )
                 }
                 StatusPill(
-                    text = if (isFa) "مدل تست: $activeModelName" else "Test model: $activeModelName"
+                    text = if (isFa) "مدل تست: ${BidiUtils.isolateLtr(activeModelName)}" else "Test model: $activeModelName"
                 )
             }
 
@@ -263,10 +265,13 @@ fun ApiKeyPoolSection(
                             nowMs = nowMs,
                             isFa = isFa,
                             testButtonLabel = strings.testKeyAction,
+                            resetCooldownLabel = strings.resetCooldownBtn,
+                            latencyLabel = strings.latencyLabel,
                             onMoveUp = { onMovePriority(entry.id, -1) },
                             onMoveDown = { onMovePriority(entry.id, 1) },
                             onToggle = { onToggleKey(entry.id, it) },
                             onTest = { onTestKey(entry.id) },
+                            onResetCooldown = { onResetKeyCooldown(entry.id) },
                             onEdit = { editingEntryId = entry.id },
                             onDelete = { onRemoveKey(entry.id) }
                         )
@@ -354,7 +359,7 @@ fun ApiKeyPoolSection(
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = modelId,
+                                        text = BidiUtils.isolateLtr(modelId),
                                         style = MaterialTheme.typography.bodySmall,
                                         fontFamily = FontFamily.Monospace,
                                         maxLines = 1,
@@ -412,10 +417,13 @@ private fun ApiKeyItemCard(
     nowMs: Long,
     isFa: Boolean,
     testButtonLabel: String,
+    resetCooldownLabel: String,
+    latencyLabel: String,
     onMoveUp: () -> Unit,
     onMoveDown: () -> Unit,
     onToggle: (Boolean) -> Unit,
     onTest: () -> Unit,
+    onResetCooldown: () -> Unit,
     onEdit: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -423,6 +431,7 @@ private fun ApiKeyItemCard(
     val quotaUsed = entry.effectiveWindowRequests(nowMs)
     val quotaLimit = entry.minuteQuotaLimit.coerceAtLeast(1)
     val quotaPct = entry.quotaUsagePercent(nowMs)
+    val effectiveLatency = entry.avgLatencyMs ?: entry.lastLatencyMs
     val effectiveStatus = when {
         !entry.isEnabled -> ApiKeyStatus.READY
         entry.status == ApiKeyStatus.TESTING -> ApiKeyStatus.TESTING
@@ -462,7 +471,7 @@ private fun ApiKeyItemCard(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = entry.maskedKey(),
+                        text = BidiUtils.isolateLtr(entry.maskedKey()),
                         style = MaterialTheme.typography.bodySmall,
                         fontFamily = FontFamily.Monospace,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -479,11 +488,14 @@ private fun ApiKeyItemCard(
                 val (badgeText, badgeColor) = when {
                     !entry.isEnabled -> (if (isFa) "غیرفعال" else "Disabled") to MaterialTheme.colorScheme.onSurfaceVariant
                     effectiveStatus == ApiKeyStatus.TESTING -> (if (isFa) "در حال تست..." else "Testing...") to MaterialTheme.colorScheme.primary
-                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر / قرنطینه خودکار" else "Invalid / Quarantined") to ScientificError
-                    effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "محدودیت سهمیه (429 / Quota • ${cooldownSec}s)" else "429 / Quota (${cooldownSec}s)") to ScientificWarning
-                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "مدار باز (Cooldown • ${cooldownSec}s)" else "Circuit Open (${cooldownSec}s)") to ScientificWarning
-                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال استفاده (${entry.inFlightCount.coerceAtLeast(1)}x)" else "In Use (${entry.inFlightCount.coerceAtLeast(1)}x)") to MaterialTheme.colorScheme.primary
-                    else -> (if (isFa) "سالم و آماده (${entry.successCount} موفق)" else "Healthy & Ready (${entry.successCount} ok)") to ScientificSuccess
+                    effectiveStatus == ApiKeyStatus.INVALID -> (if (isFa) "نامعتبر / قرنطینه خودکار" else "Invalid / Quota Quarantined") to ScientificError
+                    effectiveStatus == ApiKeyStatus.QUOTA_EXHAUSTED -> (if (isFa) "محدودیت 429 • ${cooldownSec}s" else "Rate-Limited 429 (${cooldownSec}s)") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.COOLDOWN -> (if (isFa) "مدار باز • ${cooldownSec}s" else "Cooldown (${cooldownSec}s)") to ScientificWarning
+                    effectiveStatus == ApiKeyStatus.ACTIVE -> (if (isFa) "در حال پردازش (${entry.inFlightCount.coerceAtLeast(1)}x)" else "In Use (${entry.inFlightCount.coerceAtLeast(1)}x)") to MaterialTheme.colorScheme.primary
+                    else -> {
+                        val msTag = effectiveLatency?.let { " • ${BidiUtils.isolateLtr("~${it}ms")}" }.orEmpty()
+                        (if (isFa) "سالم (${entry.successCount} موفق)$msTag" else "Healthy (${entry.successCount} ok)$msTag") to ScientificSuccess
+                    }
                 }
 
                 Text(
@@ -505,9 +517,16 @@ private fun ApiKeyItemCard(
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
                     StatusPill(
-                        text = if (isFa) "مدل فعال: $curModel" else "Model: $curModel",
+                        text = if (isFa) "مدل فعال: ${BidiUtils.isolateLtr(curModel)}" else "Model: $curModel",
                         highlight = true
                     )
+                    effectiveLatency?.let { ms ->
+                        StatusPill(
+                            text = "$latencyLabel: ${BidiUtils.isolateLtr("${ms}ms")}",
+                            highlight = ms < 1_800L,
+                            warning = ms >= 4_500L
+                        )
+                    }
                     if (chain.size > 1 && entry.modelPriorityChain.isNotEmpty()) {
                         StatusPill(
                             text = if (isFa) "زنجیره مستقل (${chain.size})" else "Custom chain (${chain.size})"
@@ -517,7 +536,7 @@ private fun ApiKeyItemCard(
                         val rem = entry.remainingModelCooldownSec(modelId, nowMs)
                         if (rem > 0L) {
                             StatusPill(
-                                text = "$modelId (${rem}s)",
+                                text = "${BidiUtils.isolateLtr(modelId)} (${rem}s)",
                                 warning = true
                             )
                         }
@@ -530,14 +549,31 @@ private fun ApiKeyItemCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                if (effectiveStatus == ApiKeyStatus.TESTING) {
-                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
-                } else {
-                    OutlinedButton(
-                        onClick = onTest,
-                        modifier = Modifier.heightIn(min = 48.dp)
-                    ) {
-                        Text(testButtonLabel, style = MaterialTheme.typography.labelMedium)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (effectiveStatus == ApiKeyStatus.TESTING) {
+                        CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                    } else {
+                        OutlinedButton(
+                            onClick = onTest,
+                            modifier = Modifier.heightIn(min = 48.dp)
+                        ) {
+                            Text(testButtonLabel, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+                    if (cooldownSec > 0L || entry.isQuotaSaturated(nowMs)) {
+                        FilledTonalButton(
+                            onClick = onResetCooldown,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("reset_key_cooldown_${entry.id}")
+                        ) {
+                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(resetCooldownLabel, style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                        }
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -695,7 +731,7 @@ fun LiveAnalysisStatusCard(
                         text = if (isFa) "کلید جاری: ${status.currentKeyLabel}" else "Key: ${status.currentKeyLabel}"
                     )
                 }
-                StatusPill(text = if (isFa) "مدل: ${status.currentModel}" else "Model: ${status.currentModel}")
+                StatusPill(text = if (isFa) "مدل: ${BidiUtils.isolateLtr(status.currentModel)}" else "Model: ${status.currentModel}")
                 status.estimatedRemainingSec?.takeIf { status.isRunning && it > 0 }?.let { eta ->
                     StatusPill(
                         text = if (isFa) "زمان باقی‌مانده: ~${formatEtaDuration(eta, true)}" else "ETA: ~${formatEtaDuration(eta, false)}"

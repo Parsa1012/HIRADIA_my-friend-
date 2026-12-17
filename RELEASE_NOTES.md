@@ -1,17 +1,19 @@
-# HIRADIA v1.1 — Release Notes
+# HIRADIA v1.1.1 — Release Notes
 
 **Application Name:** HIRADIA (هیرادیا)  
 **Package ID:** `com.hiradia.academic`  
-**Version:** `1.1` (`versionCode = 11`)  
+**Version:** `1.1.1` (`versionCode = 12`)  
 **Target Compatibility:** Android 7.0+ (`minSdk = 24`, up to Android 16 / API 36)
 
-## What's New in v1.1
+## What's New in v1.1.1
 
-- **Startup Crash & Upgrade Fixes**:
-  - Upgraded Room schema to `version = 3` with an explicit `MIGRATION_2_3` preserving existing projects and export records when updating from v1.0.9.
-  - Moved large raster brand/hero drawables to `drawable-nodpi` to prevent out-of-memory bitmap upscaling crashes on high-DPI (`xxhdpi`/`xxxhdpi`) devices at app launch.
-  - Hardened Compose `LazyRow`/`LazyColumn` list keys across PDF Studio, Upload & Outline, and Quality & Export screens, plus deduplicated recovered section merges to prevent duplicate-key runtime exceptions.
-- **PDF-Only Studio & Expanded AI Engine**:
-  - Focused PDF generation studio with 7 Gemini models, independent per-key model fallback chains, web + AI hybrid scientific image fetching, and automatic post-export PDF compression.
+- **Popup & Toolbar Progress Strip Fixes**:
+  - Automatically dismisses the top progress strip and pipeline stepper cleanly right after reaching `100%` completion so completed projects never remain stuck on screen.
+  - Eliminated duplicate stacked progress banners and early-return stale UI states when switching or deleting projects.
+- **Instant & Universal Pause / Resume / Cancel**:
+  - Added race-free `AnalysisControlSignal` + cooperative pipeline pause gate so **Pause**, **Resume**, and **Cancel** work reliably across document analysis, PDF section rewriting, web/AI diagram fetching, and the background PDF build queue.
+  - Active `HttpURLConnection` network calls now abort immediately when cancelled instead of waiting for read timeouts.
+- **Speed, Caching & UI/UX Improvements**:
+  - Quick Start study profiles, collapsible Advanced Settings, interactive A4 live density & theme preview, per-key token bucket parallel rate limiting, persistent disk section/image caching, and per-key latency diagnostics.
 - **Zero-Signing / Zero-Encryption GitHub Release Build**:
-  - Built as an installable debug APK (`HIRADIA-v1.1.apk`) without release keystore signing, encryption secrets, or minification (`isMinifyEnabled = false`), matching the zero-secret GitHub Actions workflow.
+  - Built as a directly installable debug APK (`HIRADIA-v1.1.1.apk`) without release keystore signing, encryption secrets, or obfuscation (`isMinifyEnabled = false`), ensuring clean installation and reliable GitHub Actions releases.

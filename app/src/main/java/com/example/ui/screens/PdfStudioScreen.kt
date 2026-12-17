@@ -80,6 +80,7 @@ import coil.compose.AsyncImage
 import com.example.ai.WebImageCandidate
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.HiradiaProject
 import com.example.model.ImageSourceType
 import com.example.model.PdfSectionItem
@@ -404,7 +405,7 @@ fun PdfStudioScreen(
                                     }
                                 }
                                 Text(
-                                    text = sec.title.ifBlank { "Section ${idx + 1}" },
+                                    text = BidiUtils.formatMixedForRtl(sec.title.ifBlank { "Section ${idx + 1}" }),
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,

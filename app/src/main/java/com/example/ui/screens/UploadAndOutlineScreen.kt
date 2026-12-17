@@ -67,12 +67,17 @@ import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
 import com.example.localization.LocalAppStrings
 import com.example.localization.UiLanguage
+import com.example.model.BidiUtils
 import com.example.model.HiradiaProject
 import com.example.model.OutlineSection
+import com.example.model.PipelineLiveState
+import com.example.model.StudyProfile
 import com.example.model.UploadedDocItem
 import com.example.processing.DocumentProcessor
 import com.example.service.AnalysisLiveStatus
 import com.example.ui.components.LiveAnalysisStatusCard
+import com.example.ui.components.PipelineStageStepperCard
+import com.example.ui.components.StudyProfileSelectorCard
 import com.example.ui.theme.ScientificWarning
 import java.io.File
 
@@ -83,6 +88,7 @@ fun UploadAndOutlineScreen(
     documentProcessor: DocumentProcessor,
     uiLanguage: UiLanguage,
     analysisStatus: AnalysisLiveStatus,
+    pipelineState: PipelineLiveState = PipelineLiveState(),
     onProjectTitleChange: (String) -> Unit,
     onPickFiles: () -> Unit,
     onRemoveDoc: (String) -> Unit,
@@ -91,6 +97,7 @@ fun UploadAndOutlineScreen(
     onResumeAnalysis: () -> Unit = {},
     onCancelAnalysis: () -> Unit,
     onOpenApiKeysSettings: () -> Unit,
+    onSelectStudyProfile: (StudyProfile) -> Unit = {},
     onUpdateSection: (OutlineSection) -> Unit,
     onAddSection: () -> Unit,
     onRemoveSection: (String) -> Unit,
@@ -108,7 +115,7 @@ fun UploadAndOutlineScreen(
             contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Project Title + Quick PDF Generation Config Ribbon
+            // Project Title + Quick Study Goal Profile
             item {
                 Card(
                     shape = RoundedCornerShape(20.dp),
@@ -124,23 +131,21 @@ fun UploadAndOutlineScreen(
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth().testTag("project_title_input")
                         )
+                        StudyProfileSelectorCard(
+                            activeProfile = project.settings.studyProfile,
+                            uiLanguage = uiLanguage,
+                            onSelectProfile = onSelectStudyProfile
+                        )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                            horizontalArrangement = Arrangement.End
                         ) {
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                                modifier = Modifier.weight(1f)
+                            TextButton(
+                                onClick = onOpenApiKeysSettings,
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                MetaPill(if (isFa) project.settings.pdfLayoutMode.titleFa else project.settings.pdfLayoutMode.titleEn)
-                                MetaPill(if (isFa) project.settings.contentLevel.titleFa else project.settings.contentLevel.titleEn)
-                                MetaPill(if (isFa) project.settings.imageStrategy.titleFa else project.settings.imageStrategy.titleEn)
-                            }
-                            TextButton(onClick = onOpenApiKeysSettings) {
                                 Icon(Icons.Rounded.Settings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(strings.navSettings, style = MaterialTheme.typography.labelMedium)
                             }
                         }
@@ -243,6 +248,16 @@ fun UploadAndOutlineScreen(
                         }
                     }
                 }
+            }
+
+            item {
+                PipelineStageStepperCard(
+                    pipelineState = pipelineState,
+                    uiLanguage = uiLanguage,
+                    onPause = onPauseAnalysis,
+                    onResume = onResumeAnalysis,
+                    onCancel = onCancelAnalysis
+                )
             }
 
             item {
@@ -511,19 +526,28 @@ private fun OutlineSectionExpandableCard(
                     }
                 }
                 Spacer(modifier = Modifier.width(8.dp))
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = section.title.ifBlank { editTitleLabel },
+                        text = BidiUtils.formatMixedForRtl(section.title.ifBlank { editTitleLabel }),
                         style = MaterialTheme.typography.titleSmall,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (section.pageRef.isNotBlank()) {
-                        Text(
-                            text = "$pagePrefixLabel ${section.pageRef}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.secondary
-                        )
+                    val formattedPage = BidiUtils.formatPageBadge(section.pageRef, isFa)
+                    if (formattedPage.isNotBlank()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = formattedPage,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
                     }
                 }
                 IconButton(onClick = { editingExpanded = !editingExpanded }, modifier = Modifier.size(48.dp)) {

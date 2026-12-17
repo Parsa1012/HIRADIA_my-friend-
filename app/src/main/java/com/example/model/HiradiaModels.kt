@@ -135,6 +135,160 @@ enum class IssueSeverity {
     SUGGESTION
 }
 
+enum class StudyProfile(
+    val titleFa: String,
+    val titleEn: String,
+    val badgeFa: String,
+    val badgeEn: String,
+    val subtitleFa: String,
+    val subtitleEn: String,
+    val contentLevel: ContentLevel,
+    val writingStyle: WritingStyle,
+    val pdfLayoutMode: PdfDocumentLayoutMode,
+    val imageStrategy: ImageStrategy,
+    val compressionLevel: PdfCompressionLevel,
+    val recommendedModel: String,
+    val highSpeedMode: Boolean
+) {
+    FAST_EXAM_CRAM(
+        titleFa = "مرور سریع شب امتحان",
+        titleEn = "Fast Exam Cram",
+        badgeFa = "سریع و فشرده",
+        badgeEn = "Fast & Compact",
+        subtitleFa = "نکات امتحانی، فرمول‌های کلیدی، فشرده‌سازی بالا و مدل سریع جمنای",
+        subtitleEn = "High-yield exam takeaways, key formulas, max compression & fast Gemini model",
+        contentLevel = ContentLevel.CONCISE,
+        writingStyle = WritingStyle.EXAM_ORIENTED,
+        pdfLayoutMode = PdfDocumentLayoutMode.COMPACT_EXAM_NOTES,
+        imageStrategy = ImageStrategy.WEB_IMAGES_ONLY,
+        compressionLevel = PdfCompressionLevel.HIGH_COMPRESSION,
+        recommendedModel = "gemini-3.5-flash-lite",
+        highSpeedMode = true
+    ),
+    DEEP_LECTURE_NOTES(
+        titleFa = "جزوه عمیق و کامل درسی",
+        titleEn = "Deep Lecture Notes",
+        badgeFa = "جامع آکادمیک",
+        badgeEn = "Deep Academic",
+        subtitleFa = "تبیین دقیق دانشگاهی، واژه‌نامه دوزبانه، جداول و کیفیت متعادل",
+        subtitleEn = "In-depth lecture coverage, bilingual glossary, tables & balanced A4 layout",
+        contentLevel = ContentLevel.DETAILED,
+        writingStyle = WritingStyle.ACADEMIC,
+        pdfLayoutMode = PdfDocumentLayoutMode.EDITORIAL_HANDBOOK,
+        imageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
+        compressionLevel = PdfCompressionLevel.AUTO_BALANCED,
+        recommendedModel = "gemini-3.8-flash",
+        highSpeedMode = false
+    ),
+    VISUAL_DIAGRAM_SHEET(
+        titleFa = "گزارش مصور و دیاگرام‌محور",
+        titleEn = "Visual Diagram Sheet",
+        badgeFa = "مصور و تشریحی",
+        badgeEn = "Visual Diagrams",
+        subtitleFa = "تمرکز بر نمودارهای علمی وب، تصویرسازی AI و زیرنویس تحلیلی با کیفیت چاپ",
+        subtitleEn = "Diagram-first scientific pages pairing Wikimedia visuals & AI figures at print clarity",
+        contentLevel = ContentLevel.STANDARD,
+        writingStyle = WritingStyle.EDUCATIONAL,
+        pdfLayoutMode = PdfDocumentLayoutMode.ILLUSTRATED_REPORT,
+        imageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
+        compressionLevel = PdfCompressionLevel.LIGHT_HIGH_QUALITY,
+        recommendedModel = "gemini-3-flash-preview",
+        highSpeedMode = false
+    )
+}
+
+enum class PipelineStage(val stepIndex: Int) {
+    IDLE(0),
+    EXTRACTING_OUTLINE(1),
+    GENERATING_SECTIONS(2),
+    FETCHING_DIAGRAMS(3),
+    BUILDING_PDF(4),
+    COMPLETED(5),
+    FAILED(0),
+    CANCELLED(0)
+}
+
+data class PipelineLiveState(
+    val stage: PipelineStage = PipelineStage.IDLE,
+    val currentUnit: Int = 0,
+    val totalUnits: Int = 0,
+    val stageFraction: Float = 0f,
+    val headline: String = "",
+    val detail: String = "",
+    val estimatedRemainingSec: Int? = null,
+    val startedAtMs: Long = 0L,
+    val isPaused: Boolean = false
+) {
+    val isActive: Boolean
+        get() = stage == PipelineStage.EXTRACTING_OUTLINE ||
+            stage == PipelineStage.GENERATING_SECTIONS ||
+            stage == PipelineStage.FETCHING_DIAGRAMS ||
+            stage == PipelineStage.BUILDING_PDF
+
+    val overallProgress: Float
+        get() = when (stage) {
+            PipelineStage.IDLE, PipelineStage.FAILED, PipelineStage.CANCELLED -> 0f
+            PipelineStage.COMPLETED -> 1f
+            PipelineStage.EXTRACTING_OUTLINE -> 0.05f + 0.25f * stageFraction.coerceIn(0f, 1f)
+            PipelineStage.GENERATING_SECTIONS -> 0.30f + 0.35f * stageFraction.coerceIn(0f, 1f)
+            PipelineStage.FETCHING_DIAGRAMS -> 0.65f + 0.20f * stageFraction.coerceIn(0f, 1f)
+            PipelineStage.BUILDING_PDF -> 0.85f + 0.15f * stageFraction.coerceIn(0f, 1f)
+        }.coerceIn(0f, 1f)
+}
+
+enum class PdfJobStatus {
+    QUEUED,
+    RUNNING,
+    COMPLETED,
+    FAILED,
+    CANCELLED
+}
+
+data class PdfQueueJob(
+    val id: String = UUID.randomUUID().toString(),
+    val projectId: String,
+    val projectTitle: String,
+    val layoutMode: PdfDocumentLayoutMode,
+    val compressionLevel: PdfCompressionLevel,
+    val status: PdfJobStatus = PdfJobStatus.QUEUED,
+    val progressPercent: Int = 0,
+    val stageLabel: String = "",
+    val outputFilePath: String? = null,
+    val fileSizeBytes: Long = 0L,
+    val compressionSavedPercent: Int = 0,
+    val errorMessage: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
+    val completedAt: Long? = null
+)
+
+object BidiUtils {
+    private const val LRI = "\u2066"
+    private const val PDI = "\u2069"
+    private val latinTokenRegex = Regex("""(gemini-[a-zA-Z0-9._-]+|v\d+(?:\.\d+)+|p\.\s*\d+(?:[–\-,\s]+\d+)*|[A-Za-z][A-Za-z0-9_.\-+/]{2,})""")
+
+    fun isolateLtr(text: String): String {
+        val clean = text.trim()
+        if (clean.isEmpty()) return ""
+        return if (clean.startsWith(LRI) && clean.endsWith(PDI)) clean else "$LRI$clean$PDI"
+    }
+
+    fun formatMixedForRtl(text: String): String {
+        if (text.isBlank()) return text
+        return latinTokenRegex.replace(text) { m -> isolateLtr(m.value) }
+    }
+
+    fun formatPageBadge(pageRef: String, isFa: Boolean): String {
+        val cleaned = pageRef.trim()
+            .removePrefix("p.")
+            .removePrefix("P.")
+            .removePrefix("ص.")
+            .removePrefix("ص")
+            .trim()
+        if (cleaned.isBlank()) return ""
+        return if (isFa) "ص ${isolateLtr(cleaned)}" else isolateLtr("p. $cleaned")
+    }
+}
+
 data class UploadedDocItem(
     val id: String = UUID.randomUUID().toString(),
     val uriString: String,
@@ -190,6 +344,7 @@ data class ProjectSettings(
     val presentationStyle: PresentationStyle = PresentationStyle.BOTANICAL_GREEN,
     val imageStrategy: ImageStrategy = ImageStrategy.WEB_AND_AI_HYBRID,
     val deckLanguage: DeckLanguage = DeckLanguage.BILINGUAL_PERSIAN_ENGLISH,
+    val studyProfile: StudyProfile? = null,
     val includeGlossary: Boolean = true,
     val includeDefinitions: Boolean = true,
     val includeComparisonTables: Boolean = true,
@@ -336,6 +491,7 @@ object ProjectJsonCodec {
             put("presentationStyle", s.presentationStyle.name)
             put("imageStrategy", s.imageStrategy.name)
             put("deckLanguage", s.deckLanguage.name)
+            put("studyProfile", s.studyProfile?.name ?: JSONObject.NULL)
             put("includeGlossary", s.includeGlossary)
             put("includeDefinitions", s.includeDefinitions)
             put("includeComparisonTables", s.includeComparisonTables)
@@ -479,6 +635,9 @@ object ProjectJsonCodec {
                 presentationStyle = enumValueOrDefault(sObj.optString("presentationStyle"), PresentationStyle.BOTANICAL_GREEN),
                 imageStrategy = mappedStrategy,
                 deckLanguage = enumValueOrDefault(sObj.optString("deckLanguage"), DeckLanguage.BILINGUAL_PERSIAN_ENGLISH),
+                studyProfile = sObj.optString("studyProfile").takeIf { !sObj.isNull("studyProfile") && it.isNotBlank() }?.let { rawProfile ->
+                    runCatching { StudyProfile.valueOf(rawProfile) }.getOrNull()
+                },
                 includeGlossary = sObj.optBoolean("includeGlossary", true),
                 includeDefinitions = sObj.optBoolean("includeDefinitions", true),
                 includeComparisonTables = sObj.optBoolean("includeComparisonTables", true),
